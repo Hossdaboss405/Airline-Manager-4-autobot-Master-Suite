@@ -1,56 +1,100 @@
-# Airline Manager 4 Bot
-This bot is designed for the airline management simulation game, Airline Manager 4. 
-It is intended to automate certain tasks in the game and make gameplay easier and more enjoyable.
+# Airline Manager 4 — Master Suite (HOSS)
+
+Unified Tampermonkey suite for Airline Manager 4 (PC / Android / iPhone browser).  
+Current build: **v2.210** (`AM4 PERFECT MASTER SUITE.js` / `.txt` — same script).
 
 Please note that this bot is against the Terms of Service of the game and its use may result in your account being banned. Use at your own risk.
 
 ## Usage
-This bot is currently DONE with development and its functionality is PERFECT. It can currently automate the following tasks:
-- [x] Toggles for all auto functions
-- [x] Sidebar / ⚙ settings panel to change thresholds, timings, multipliers, campaigns, and more
-- [x] Easy or Realism ticket formulas, and Scheduled (Y/J/F or cargo) or Charter (Y/J only)
+
+This suite automates and assists the following. Turn on only what you want from the control bar and ⚙ Settings.
+
+### Control bar & settings
+- [x] Toggles for Auto-Depart, Auto-Buy Specs (fuel/CO₂), Auto-Buy Marketing, Auto-Repair, Auto-Check
+- [x] Sidebar / ⚙ settings panel for thresholds, timings, multipliers, campaigns, spend guards, and more
+- [x] Easy or Realism ticket formulas; Scheduled (Y/J/F or cargo) or Charter (Y/J only)
+- [x] Device UI mode: Auto / PC / Android / iPhone
+- [x] All suite windows draggable + collapsible (positions remembered) + dock
+- [x] Collapsible financial overlay + randomized timing jitter
+- [x] Optional restore of toggles after a reload
+- [x] Acting-tab lock so only one browser tab mutates the game
+- [x] 📊 Status tab with live module state + persisted action log
+- [x] Desktop alerts + optional Discord webhook (needs-attention / cash / wear)
+- [x] Backup / restore of settings and queues (local)
+
+### Depart, prices & staff
 - [x] Depart all ready planes (full gate queue, multi-batch)
 - [x] Autoprice on new routes: pax Y/J/F ×1.1 / ×1.08 / ×1.06 rounded down to the dollar; cargo Large/Heavy ×1.1 / ×1.08 to the cent; charter Y/J ×1.1 / ×1.08 rounded down to the dollar
-- [x] Auto-start marketing campaigns (per-type strength/duration; never auto-buys points campaigns)
-- [x] Buy fuel at low price
-- [x] Buy CO₂ quotas at low price
-- [x] Launch A-checks for all planes below your hour threshold (default-style: below 250h configurable)
-- [x] Auto-repair planes above your wear threshold (configurable, e.g. 20%)
-- [x] Best hub purchase suggestions (highlighted country + airport)
-- [x] Financial metrics overlay (net income, avg fuel/CO₂ spend; starts with the script)
-- [x] Alliance contribution/day in the overlay + C/F (contribution per flight), weekly delta or live snapshot
-- [x] Research Explorer to find best routes for all hubs
-- [x] One-click Auto-Build from Explorer (order → configure → modify → route)
-- [x] Cargo-aware Auto-Build / Modify / Build Route (correct Large/Heavy loads and tickets; cargo orders use the game purchase form)
-- [x] Rebuild routes to your liking (strategy From→To, optional auto-queue / overnight Auto-run)
-- [x] Rebuild only the aircraft type selected in the suite, and only when that plane is on the ground at its own hub
-- [x] Rebuild range check allows the Fuel −10% bump before the route is created, then checks the real kilometres after mods
-- [x] Fleet Assistant (fleet state + manual capped buyer + manual route builder)
-- [x] Separate 🔧 Modify panel (seats + speed/fuel/CO₂; parked and routed; every owned type’s configs; cargo reconfigure)
-- [x] Status tab with live module state + persisted action log
-- [x] Price audit on every landed aircraft before depart, plus an optional background pass (raises underpriced and lowers overpriced tickets to Auto × the pax, cargo, or charter multipliers above; the log shows a few samples and a full scanned count)
-- [x] Auto staff morale (min-salary dance for Pilots, Crew, Engineers, Technicians)
+- [x] Price audit on landed aircraft before depart (optional background pass) — raises underpriced and lowers overpriced tickets to Auto × your multipliers
+- [x] Configurable route cost index (0–200) for contribution / income tradeoffs
+- [x] Predicted alliance contribution hints on routes / strategies
+- [x] Auto staff morale (min-salary dance for Pilots, Crew, Engineers, Technicians — only roles below 100%)
+
+### Fuel, CO₂, marketing & hubs
+- [x] Buy fuel at low price (threshold + cash reserve + per-cycle spend cap)
+- [x] Buy CO₂ quotas at low price (same guards)
+- [x] Auto-start marketing campaigns (per-type strength/duration; never auto-buys points campaigns by default)
+- [x] Hard spend guards (never-spend-points, daily/per-cycle caps, cash reserve, aircraft order caps)
 - [x] Auto hub lounge repair (wear threshold configurable)
 - [x] Auto hub catering purchase when missing (duration/amount configurable)
-- [x] Seat rebalance for at-base planes (no reroute)
-- [x] Explorer hub capacity planner (suggest buys from remaining ★ routes)
-- [x] Delivery watch: after delivery mods, auto-route from Explorer remaining
-- [x] Route health check (band/stack report in the log)
-- [x] Quiet hours (idle overnight)
-- [x] Hard spend guards (never-spend-points, daily/per-cycle caps, cash reserve, aircraft order caps)
-- [x] Acting-tab lock so only one browser tab mutates the game
-- [x] PC edition and a separate cross-platform edition (PC / Android / iPhone) — install one, not both
-- [x] All suite windows draggable + collapsible (positions remembered)
-- [x] Collapsible overlay + randomized timing jitter
-- [x] Optional restore of toggles after a reload
 
+### Maintenance
+- [x] Launch A-checks for planes below your hour threshold (default-style: below 250h, configurable)
+- [x] Auto-repair planes above your wear threshold (configurable, e.g. 20%)
+- [x] Per-plane repair from the Maintenance Plan Repair button (`maint_plan_do.php?type=repair&id=`)
+- [x] Auto-Check / Auto-Repair skip aircraft currently in a Rebuild queue
+- [x] Quiet hours (idle overnight — schedulers skip mutations)
+
+### Research Explorer (🔎)
+- [x] Strategy panel: flights/24h (N) drives distance bands for Explorer + Rebuild + Buy
+- [x] Scan hubs / countries for routes in the chosen strategy band
+- [x] Demand÷N seat packing; **fill gate ≥90%** using demand alone (empty padding does not count)
+- [x] Pax (Y/J/F) and cargo (Large/Heavy) scoring; runway + distance filters
+- [x] ★ longest-in-band routes sorted first; already-built detection
+- [x] Results table shows daily demand and ÷N per flight next to seat config
+- [x] One-click Build from Explorer results
+- [x] Turbo scan (parallel countries + low throttle) optional
+- [x] Hub capacity planner (suggest buys from remaining ★ routes)
+- [x] Candidate hubs (score airports you don’t own yet)
+
+### Auto-Build & Fleet (✈)
+- [x] One-click Auto-Build from Explorer (order → configure → modify → route)
+- [x] Cargo-aware Auto-Build / Modify / Build Route (correct Large/Heavy loads and tickets)
+- [x] Fleet Assistant: fleet state, manual capped buyer, manual route builder
+- [x] Separate 🔧 Modify panel (seats + CO₂/Speed/Fuel; parked and routed; every owned type; cargo reconfigure)
+- [x] Delivery watch: after delivery mods, optional auto-route from Explorer remaining
+- [x] Seat rebalance for at-base planes (refresh seats from live demand, no reroute)
+- [x] Sell by type (ground then sell; optional keep-selling as planes land)
+- [x] Replace a type flow (sell / reorder / route assistance)
+- [x] Route health check (band/stack report in the log)
+- [x] Best hub purchase suggestions (highlighted country + airport)
+
+### Strategy Rebuild (🔄)
+- [x] Move existing aircraft between flight-frequency strategies (From → To)
+- [x] **To** capped at Strategy panel N (e.g. 4×) — never rebuild to a denser target than selected
+- [x] **From** can be a single strategy or **All denser than To** (e.g. S7+S12 → S4 in one Analyse)
+- [x] Same demand-fill bar as Explorer (≥90%); only missing CO₂/Speed/Fuel are installed — already-present upgrades are kept
+- [x] Renames aircraft to the new dest ICAO on route create (`FCBB`, or `FCBB-1` / `-2` / `-3`… if taken)
+- [x] Only the aircraft type selected in the suite; only when that plane is on the ground at its own hub
+- [x] Multi-hub Analyse, review checkboxes, queue, Auto-run / overnight Auto-run / auto-queue after Analyse
+- [x] Fleet re-read (⟳) from the game; recovery tool for grounded aircraft of the selected type
+- [x] Range check allows Fuel −10% bump before create, then checks real kilometres after mods
+
+### Overlay & alliance
+- [x] Financial metrics overlay (net income, avg fuel/CO₂ spend; starts with the script)
+- [x] Alliance contribution/day in the overlay + C/F (contribution per flight)
+- [x] Alliance weekly report: weekly delta or live snapshot (🤝)
+
+### Editions
+- [x] **One unified script** for PC / Android / iPhone — install **one** copy only (`.js` or `.txt` content is identical)
+- [x] Files in this repo: `AM4 PERFECT MASTER SUITE.js`, `AM4 PERFECT MASTER SUITE.txt`, and `AM4 MASTER SUITE CROSS-PLATFORM (PC Android iPhone).js`
 
 ## Installation
 How to install (beginner guide)
-This script runs on Airline Manager 4 in a desktop browser. The easiest method is Tampermonkey.
+This script runs on Airline Manager 4 in a desktop or mobile browser. The easiest method is Tampermonkey.
 
 1. Install Tampermonkey
-Open your browser (Chrome, Edge, Firefox, Brave, Opera, etc.).
+Open your browser (Chrome, Edge, Firefox, Brave, Opera, Safari with userscript support, etc.).
 Install Tampermonkey:
 Chrome / Edge / Brave
 Firefox
@@ -68,7 +112,7 @@ Without Allow user scripts, the suite will not load even if the script is instal
 
 3. Install this suite into Tampermonkey
 Option A — Copy & paste (easiest)
-Open the script file in this repo and click Raw.
+Open [`AM4 PERFECT MASTER SUITE.js`](https://github.com/Hossdaboss405/Airline-Manager-4-autobot-Master-Suite/blob/main/AM4%20PERFECT%20MASTER%20SUITE.js) (or the `.txt`) and click **Raw**.
 Press Ctrl+A, then Ctrl+C (Mac: Cmd+A, Cmd+C).
 Click the Tampermonkey icon → Create a new script…
 Delete everything in the editor.
@@ -77,7 +121,7 @@ Click File → Save (or Ctrl+S / Cmd+S).
 Option B — Import from URL
 Copy this raw URL:
 
-[https://raw.githubusercontent.com/Hossdaboss405/Airline-Manager-4-autobot-Master-Suite/refs/heads/main/AM4%20PERFECT%20MASTER%20SUITE.js]
+https://raw.githubusercontent.com/Hossdaboss405/Airline-Manager-4-autobot-Master-Suite/refs/heads/main/AM4%20PERFECT%20MASTER%20SUITE.js
 
 Click the Tampermonkey icon → Dashboard.
 
@@ -91,6 +135,7 @@ Confirm install when prompted.
 Go to https://www.airlinemanager.com/ and log in.
 Hard-refresh the page (Ctrl+Shift+R / Cmd+Shift+R).
 You should see the suite UI (control bar, toggles, ⚙ settings, etc.).
+Console should log: `AM4 Suite v2.210 starting.` (version number matches the installed build).
 Turn on only the features you want.
 Open 📊 Status for the action log of what the bot is doing.
 If nothing appears:
@@ -113,12 +158,12 @@ Tampermonkey installed
 Allow user scripts enabled
 Script installed and Enabled
 Airline Manager page refreshed
-Suite UI visible
+Suite UI visible (`AM4 Suite v… starting.` in console)
 Desired toggles turned on
 
 ## Notes
-ive had it running for months with no bans or anything..
-ive been working on it for weeks and finally got it perfect.
+I’ve had it running for months with no bans.
+Keep the suite updated from this repo when new versions ship (both `.js` and `.txt` are the same build).
 
 ## Disclaimer
 The use of this bot is against the Terms of Service of Airline Manager 4. 
