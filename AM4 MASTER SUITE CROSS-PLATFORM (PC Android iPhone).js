@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name AM4 MASTER SUITE CROSS-PLATFORM (PC / Android / iPhone) — HOSS
 // @namespace http://tampermonkey.net/am4-hoss-crossplatform
-// @version 2.116
-// @description Standalone cross-platform suite: Prep & create route queue (modify→wait→route)
+// @version 2.210
+// @description Unified AM4 suite for PC / Android / iPhone. One install covers all devices.
 // @author HOSS
 // @match *://airlinemanager.com/*
 // @match *://*.airlinemanager.com/*
@@ -24,8 +24,8 @@
 (function() {
 'use strict';
 
-var AM4_SUITE_VERSION = '2.116-cp';
-var AM4_SUITE_EDITION = 'cross-platform'; // distinct from the PC-only edition file
+var AM4_SUITE_VERSION = '2.210';
+var AM4_SUITE_EDITION = 'unified'; // one file for PC + Android + iPhone
 
 // Guard: installing BOTH the PC edition and this cross-platform file doubles every
 // automation. Soft-warn in console + toast; still run so a lone install is not blocked.
@@ -33,7 +33,7 @@ if (typeof window !== 'undefined') {
     if (window.__AM4_HOSS_SUITE_EDITION__) {
         try {
             console.warn('[AM4 Bot Log] Another HOSS suite edition is already loaded (' +
-                window.__AM4_HOSS_SUITE_EDITION__ + '). Disable one script in Tampermonkey — use ONLY the PC edition OR this cross-platform file.');
+                window.__AM4_HOSS_SUITE_EDITION__ + '). Disable the other HOSS suite script in Tampermonkey — install only ONE copy.');
         } catch (eDup) { /* ignore */ }
     }
     window.__AM4_HOSS_SUITE_EDITION__ = AM4_SUITE_EDITION;
@@ -120,6 +120,11 @@ var AM4_DEFAULT_CONFIG = {
     charterMultiEco: 1.10,
     charterMultiBiz: 1.08,
     departIntervalMin: 15,
+    departMethod: 'request', // always request — button mode removed (game reports scripted Depart All clicks)
+    routeCostIndex: 200, // 0-200; ~107 maximises alliance contribution/hour, 200 maximises income
+    alertDesktop: true,
+    alertDiscordWebhook: '', // optional Discord webhook URL for needs-attention / cash / wear alerts
+    sellAutoContinue: false, // keep selling as planes of the chosen type land
     buyerIntervalMin: 15,
     maintIntervalHrs: 8,
     // Quiet hours (Phase A1): during this local-time window EVERY scheduler skips its
@@ -463,6 +468,13 @@ function loadAm4Config() {
             merged.staffMoraleEnabled = true;
         }
     }
+    merged.departMethod = 'request';
+    var rci = parseInt(merged.routeCostIndex, 10);
+    if (!isFinite(rci) || rci < 0 || rci > 200) rci = 200;
+    merged.routeCostIndex = rci;
+    merged.alertDesktop = merged.alertDesktop !== false;
+    merged.alertDiscordWebhook = String(merged.alertDiscordWebhook || '').trim();
+    merged.sellAutoContinue = !!merged.sellAutoContinue;
     if (String(merged.gameMode || '').toLowerCase() !== 'realism') merged.gameMode = 'easy';
     else merged.gameMode = 'realism';
     if (String(merged.aircraftService || '').toLowerCase() !== 'charter') merged.aircraftService = 'scheduled';
@@ -1996,6 +2008,11 @@ function injectAm4Styles() {
         "#am4LiveToast { position:fixed; top:72px; left:50%; transform:translateX(-50%); z-index:1045; background:rgba(15,19,26,0.96); border:1px solid #38bdf8; color:#e2e8f0; font-family:monospace; font-size:13px; font-weight:bold; padding:8px 16px; border-radius:8px; box-shadow:0 8px 24px rgba(0,0,0,0.55); pointer-events:none; opacity:0; transition:opacity .2s; white-space:nowrap; max-width:min(90vw, 520px); overflow:hidden; text-overflow:ellipsis; }",
         "#am4LiveAction { min-height:16px; font-size:11px; font-weight:bold; color:#38bdf8; margin:0 0 6px 0; line-height:1.3; }",
 
+        // Fallback host when the game navbar is missing / delayed on PC.
+        "#am4PcFallbackShell { position:fixed; left:50%; transform:translateX(-50%); top:8px; z-index:1030;",
+        "max-width:calc(100vw - 16px); max-height:40vh; overflow:auto; padding:0; margin:0; }",
+        "#am4PcFallbackShell #am4ControlBar { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; margin:0;",
+        "padding:6px 10px; border-radius:14px; box-shadow:0 8px 28px rgba(0,0,0,.55); }",
         // ---- mobile shell (Android / iPhone browser modes) ----
         "#am4MobileShell { position:fixed; left:50%; transform:translateX(-50%); bottom:54px; z-index:1030;",
         "max-width:calc(100vw - 10px); max-height:42vh; overflow:auto; -webkit-overflow-scrolling:touch;",
@@ -2039,6 +2056,18 @@ function am4FindNavbarTarget() {
 
 // PC: inject into the game navbar. Android/iPhone: floating shell (mobile layout often
 // has no usable desktop navbar, and a crowded nav would be unusable on a phone).
+var am4InjectTries = 0;
+function am4GetPcFallbackShell() {
+    var shell = document.getElementById('am4PcFallbackShell');
+    if (!shell) {
+        shell = document.createElement('div');
+        shell.id = 'am4PcFallbackShell';
+        shell.setAttribute('role', 'toolbar');
+        shell.setAttribute('aria-label', 'AM4 Suite controls (fallback)');
+        document.body.appendChild(shell);
+    }
+    return shell;
+}
 function am4GetControlMountTarget() {
     am4ApplyPlatformChrome();
     if (am4IsMobilePlatform()) {
@@ -2059,10 +2088,24 @@ function am4GetControlMountTarget() {
 
 function injectToggleControls() {
     if (document.getElementById("autoDepartCheckbox")) return;
+    am4InjectTries++;
     var navbarTarget = am4GetControlMountTarget();
     if (!navbarTarget) {
-        setTimeout(injectToggleControls, 1000);
-        return;
+        if (am4IsMobilePlatform()) {
+            setTimeout(injectToggleControls, 1000);
+            return;
+        }
+        if (am4InjectTries < 8) {
+            setTimeout(injectToggleControls, 1000);
+            return;
+        }
+        if (!document.body) {
+            setTimeout(injectToggleControls, 500);
+            return;
+        }
+        navbarTarget = am4GetPcFallbackShell();
+        console.log('[AM4 Bot Log] Game navbar not found after ' + am4InjectTries +
+            's — mounting floating control bar fallback.');
     }
     injectAm4Styles();
     am4ApplyPlatformChrome();
@@ -2276,6 +2319,9 @@ var AM4_SETTINGS_SCHEMA = [
     { key:"charterMultiBiz" , label:"Charter Business × (round down)" , type:"float" , min: 0.5, step: 0.01 },
     { section:"DEPART" },
     { key:"departIntervalMin" , label:"Auto-Depart every (min)" , type:"float" , min: 1 },
+    { key:"routeCostIndex" , label:"Route cost index (0-200)" , type:"int" , min:0 , max:200 },
+    { key:"alertDesktop" , label:"Desktop alerts (needs attention / cash / wear)" , type:"bool" },
+    { key:"alertDiscordWebhook" , label:"Discord webhook URL (optional)" , type:"text" , valueType:"string" , placeholder:"https://discord.com/api/webhooks/..." },
     { key:"departMaxBatches" , label:"Max depart clicks per run" , type:"int" , min: 1 },
     { key:"departBatchDelaySec" , label:"Pause between clicks (sec)" , type:"float" , min: 1 },
     { section:"AUTO-BUY MARKETING" },
@@ -2378,7 +2424,7 @@ function buildSettingsPanel() {
         if (item.section) {
             html.push("<div class='am4-set-section'>" + item.section +"</div>");
             if (item.section.indexOf('DEVICE') === 0) {
-                html.push("<div class='am4-hub-hint'><b>Install only ONE HOSS suite</b> (this cross-platform file <i>or</i> the PC edition — never both).<br>" +
+                html.push("<div class='am4-hub-hint'><b>Install only ONE HOSS suite file</b> — never two copies.<br>" +
                     "Must use the <b>game website</b> in a browser with a userscript manager — <b>not</b> the App Store / Play Store AM4 apps.<br>" +
                     "<b>Android:</b> Kiwi Browser or Firefox + Tampermonkey → open https://airlinemanager.com<br>" +
                     "<b>iPhone/iPad:</b> Safari + Userscripts app (or Orion) → enable the script for airlinemanager.com<br>" +
@@ -2400,7 +2446,8 @@ function buildSettingsPanel() {
             }).join("");
             html.push("<div class='am4-set-row'><label>" + item.label +"</label><select data-key='" + item.key +"' data-type='" + (item.valueType || "int") +"'>" + opts +"</select></div>");
         } else if (item.type === "text") {
-            html.push("<div class='am4-set-row'><label>" + item.label +"</label><input type='text' data-key='" + item.key +"' data-type='text' value='" + am4EscapeHtml(val == null ?'' : val) +"' placeholder='" + am4EscapeHtml(item.placeholder || '') +"' style='width:110px;'></div>");
+            var tw = (item.key === 'alertDiscordWebhook') ? 'min(100%, 280px)' : '110px';
+            html.push("<div class='am4-set-row'><label>" + item.label +"</label><input type='text' data-key='" + item.key +"' data-type='text' value='" + am4EscapeHtml(val == null ?'' : val) +"' placeholder='" + am4EscapeHtml(item.placeholder || '') +"' style='width:" + tw +";'></div>");
         } else {
             var step = item.step || (item.type === "int" ? 1 :"any");
             html.push("<div class='am4-set-row'><label>" + item.label +"</label><input type='number' data-key='" + item.key +"' data-type='" + item.type +"' value='" + val +"' step='" + step +"'" +
@@ -2471,6 +2518,7 @@ function buildSettingsPanel() {
     panel.querySelector("#am4EliteCountries").value = AM4_CONFIG.eliteCountries.join("\n");
     panel.querySelector("#am4HighYieldAirports").value = AM4_CONFIG.highYieldAirports.join("\n");
     document.body.appendChild(panel);
+    try { am4SettingsInjectBackup(panel); } catch (eBk) { /* ignore */ }
 
     document.getElementById("am4SettingsClose").addEventListener("click", function() {
         panel.style.display ="none" ;
@@ -2603,8 +2651,11 @@ function applySettingsFromPanel() {
             return;
         }
         if (type === "text") {
-            // The only text field is the alliance member id - keep it digits-only
-            AM4_CONFIG[key] = String(input.value || '').replace(/[^0-9]/g,'').slice(0, 12);
+            if (key === 'allianceMemberId') {
+                AM4_CONFIG[key] = String(input.value || '').replace(/[^0-9]/g,'').slice(0, 12);
+            } else {
+                AM4_CONFIG[key] = String(input.value || '').trim();
+            }
             return;
         }
         var num = parseFloat(input.value);
@@ -2876,6 +2927,53 @@ function am4DepartOneBatch(runID, onResult) {
     xhr.send();
 }
 
+// Depart method "button": run the game's own Depart All control (its inline onclick
+// does depAllAirc = true; Ajax('route_depart.php?mode=all&ids=x','runme',this)), then
+// read what the game wrote into #runme to count the batch. The click is script-made,
+// so the page still sees it as untrusted — this exists to A/B contribution.
+function am4FindDepartAllButton() {
+    var nodes = document.querySelectorAll('[onclick*="route_depart.php"]');
+    for (var i = 0; i < nodes.length; i++) {
+        if (am4IsElementClickable(nodes[i])) return nodes[i];
+    }
+    return null;
+}
+
+function am4DepartOneBatchViaButton(runID, onResult) {
+    var settled = false;
+    var finish = function (count, note, body) {
+        if (settled) return;
+        settled = true;
+        if (runID === am4DepartRunID) onResult(count, note, body || '');
+    };
+    var btn = am4FindDepartAllButton();
+    if (!btn) {
+        finish(0, 'Depart All button not on screen', '');
+        return;
+    }
+    var sink = document.getElementById('runme');
+    var before = sink ? String(sink.innerHTML || '') : '';
+    try { btn.click(); } catch (eClick) {
+        finish(-1, 'Depart All click failed: ' + eClick.message, '');
+        return;
+    }
+    var started = Date.now();
+    (function poll() {
+        if (settled) return;
+        var s = document.getElementById('runme');
+        var now = s ? String(s.innerHTML || '') : '';
+        if (now && now !== before) {
+            finish(am4CountDepartures(now), null, now);
+            return;
+        }
+        if (Date.now() - started > 25000) {
+            finish(0, 'Depart All gave no response', '');
+            return;
+        }
+        setTimeout(poll, 300);
+    })();
+}
+
 // Departs batch after batch until the server launches nothing more, the cap is hit,
 // or the toggle/funds/lease say stop. runID is the generation token - every hop
 // re-checks it, so flipping the toggle off aborts an in-flight chain immediately.
@@ -2900,7 +2998,8 @@ function executeDepartAllAction(batchIndex, runID) {
         return;
     }
 
-    am4DepartOneBatch(runID, function(count, note, body) {
+    var viaButton = false; // button mode removed — game reports scripted Depart All clicks
+    (viaButton ? am4DepartOneBatchViaButton : am4DepartOneBatch)(runID, function(count, note, body) {
         if (runID !== am4DepartRunID) return;
         if (count < 0) {
             am4SetStatus('depart', { state: 'error', note: 'request failed: ' + note });
@@ -2909,6 +3008,12 @@ function executeDepartAllAction(batchIndex, runID) {
             return;
         }
         if (count === 0) {
+            if (note && batch === 0) {
+                am4SetStatus('depart', { state: 'waiting', note: note });
+                am4ShowLiveAction('🛫 ' + note,'#f59e0b');
+                stop('Departure (button mode): ' + note + '.');
+                return;
+            }
             am4SetStatus('depart', { state: 'idle', note: batch === 0
                 ?'nothing ready to depart'
                 : 'all ready aircraft dispatched (' + batch + ' batch' + (batch === 1 ?'' : 'es') + ')'});
@@ -2919,10 +3024,10 @@ function executeDepartAllAction(batchIndex, runID) {
                 :"Departure queue empty after " + batch +" batch(es) - all ready aircraft dispatched.");
             return;
         }
-        am4ApplyDepartClientVisual(body, count);
+        if (!viaButton) am4ApplyDepartClientVisual(body, count);
         am4SetStatus('depart', { state: 'running', note: 'dispatched ' + count + ' (batch ' + (batch + 1) + '), checking for more'});
         console.log("[AM4 Bot Log] Dispatched " + count +" aircraft (batch " + (batch + 1) +") - checking for more.");
-        am4LogAction('depart','🛫 Departed ' + count + ' aircraft');
+        am4LogAction('depart','🛫 Departed ' + count + ' aircraft' + (viaButton ? ' (Depart All button)' : ''));
         setTimeout(function() {
             executeDepartAllAction(batch + 1, runID);
         }, am4Jitter(AM4_CONFIG.departBatchDelaySec * 1000));
@@ -3936,6 +4041,11 @@ function am4MaintenanceLoop(owner, toggleId, start) {
 }
 
 function autoRepairCheckLoop() {
+    if (am4RepairBg && am4RepairBg.busy) {
+        clearTimeout(autoRepairTimeoutID);
+        autoRepairTimeoutID = setTimeout(autoRepairCheckLoop, am4Jitter(15000));
+        return;
+    }
     am4MaintenanceLoop('repair','autoRepairCheckbox', runStandaloneRepairSequence);
 }
 
@@ -4126,6 +4236,15 @@ function selectPlanesBelowConfiguredCheckHours() {
 
     var totalSelected = 0;
     var scanned = 0;
+    var skippedRebuild = 0;
+    // An A-check booked on an aircraft Rebuild is grounding/modifying blocks the modify for
+    // hours. Leave those out unless the check is close to due.
+    var rebuildIds = {};
+    try {
+        (typeof am4RbQueue !== 'undefined' ? am4RbQueue : []).forEach(function (j) {
+            if (j && j.aircraftId && AM4_RB_ACTIVE.indexOf(j.state) !== -1) rebuildIds[String(j.aircraftId)] = true;
+        });
+    } catch (eRb) { /* rebuild queue not loaded */ }
     cards.forEach(function(card) {
         // The page marks urgent aircraft with b.text-danger and the rest with
         // b.text-success. Reading only text-success skipped exactly the planes that
@@ -4140,12 +4259,17 @@ function selectPlanesBelowConfiguredCheckHours() {
         //`parseInt(...) || 999999` turned a valid 0 hours - the single most urgent
         // case there is - into"never select this one" .
         if (hoursValue < AM4_CONFIG.checkHours && !card.classList.contains("selected")) {
+            if (rebuildIds[String(card.getAttribute('data-id') || '')] && hoursValue >= 50) {
+                skippedRebuild++;
+                return;
+            }
             humanClick(card);
             totalSelected++;
         }
     });
     console.log("[AM4 Bot Log] Filter macro complete. " + scanned +" aircraft read, " + totalSelected +
-        " selected with remaining hours under " + AM4_CONFIG.checkHours +".");
+        " selected with remaining hours under " + AM4_CONFIG.checkHours +"." +
+        (skippedRebuild ? (" Skipped " + skippedRebuild + " in an active rebuild (50+ h left).") : ""));
     return totalSelected;
 }
 
@@ -4162,60 +4286,219 @@ function am4SetFleetStatus(text, color) {
     lbl.style.color = color || '#5cb85c';
 }
 
+// Per-plane Repair lives on the Maintenance → Plan list:
+//   Ajax('maint_plan_do.php?type=repair&id=<aircraftId>','maintPlanAction',this)
+// Bulk repair cannot skip rebuild planes; this path can.
+function am4RepairRebuildIds() {
+    var ids = {};
+    try {
+        (typeof am4RbQueue !== 'undefined' ? am4RbQueue : []).forEach(function (j) {
+            if (j && j.aircraftId && AM4_RB_ACTIVE.indexOf(j.state) !== -1) ids[String(j.aircraftId)] = true;
+        });
+    } catch (e) { /* rebuild queue not loaded */ }
+    return ids;
+}
+
+function am4RepairCardRoot(el) {
+    // Stay inside THIS aircraft's row. Walking into the whole Plan list made every
+    // plane inherit the first wear % on the page, so Auto-Repair repaired everything.
+    var node = el, best = el ? el.parentElement : null;
+    for (var up = 0; up < 8 && node; up++) {
+        var repairs = node.querySelectorAll
+            ? node.querySelectorAll('[onclick*="maint_plan_do.php"][onclick*="type=repair"]')
+            : [];
+        if (repairs.length > 1) break;
+        best = node;
+        if (repairs.length === 1 && String(node.innerText || '').length > 20) break;
+        node = node.parentElement;
+    }
+    return best;
+}
+
+function am4RepairParseWearNear(el) {
+    var node = am4RepairCardRoot(el);
+    if (!node) return null;
+    var text = String(node.innerText || node.textContent || '').replace(/\s+/g, ' ');
+    var m = text.match(/wear[^0-9%]{0,24}(\d{1,3})\s*%/i) ||
+        text.match(/(\d{1,3})\s*%[^0-9%]{0,12}wear/i);
+    if (!m && text.length < 280) {
+        // One card only — still prefer a lone % over guessing from the full Plan page.
+        var all = text.match(/\b(\d{1,3})\s*%/g);
+        if (all && all.length === 1) m = all[0].match(/(\d{1,3})/);
+    }
+    if (!m) return null;
+    var n = parseInt(m[1], 10);
+    return (isFinite(n) && n >= 0 && n <= 100) ? n : null;
+}
+
+function am4RepairCollectCandidates() {
+    var scope = document.getElementById('maintAction') || document.getElementById('popup') || document;
+    var btns = scope.querySelectorAll('[onclick*="maint_plan_do.php"][onclick*="type=repair"]');
+    var out = [], seen = {}, rebuildIds = am4RepairRebuildIds();
+    var wearMin = Number(AM4_CONFIG.wearPercent) || 0;
+    var skippedRebuild = 0, skippedWear = 0, unreadWear = 0;
+    for (var i = 0; i < btns.length; i++) {
+        var oc = String(btns[i].getAttribute('onclick') || '');
+        var m = oc.match(/maint_plan_do\.php\?[^'"\s]*\bid=(\d+)/i) ||
+            oc.match(/type=repair[^'"\s]*\bid=(\d+)/i) ||
+            oc.match(/id=(\d+)[^'"\s]*type=repair/i);
+        if (!m) continue;
+        var id = m[1];
+        if (seen[id]) continue;
+        seen[id] = 1;
+        if (rebuildIds[id]) { skippedRebuild++; continue; }
+        var wear = am4RepairParseWearNear(btns[i]);
+        if (wear == null) { unreadWear++; continue; }
+        if (wear < wearMin) { skippedWear++; continue; }
+        out.push({
+            id: id,
+            wear: wear,
+            url: 'maint_plan_do.php?type=repair&id=' + encodeURIComponent(id)
+        });
+    }
+    out.sort(function (a, b) { return b.wear - a.wear; });
+    return {
+        list: out,
+        scanned: Object.keys(seen).length,
+        skippedRebuild: skippedRebuild,
+        skippedWear: skippedWear,
+        unreadWear: unreadWear
+    };
+}
+
+function findPlanReadyForPerPlaneRepair() {
+    var scope = document.getElementById('maintAction') || document.getElementById('popup') || document;
+    if (scope.querySelector('[onclick*="maint_plan_do.php"][onclick*="type=repair"]')) return scope;
+    return findBulkRepair();
+}
+
+var am4RepairBg = { busy: false };
+var AM4_REPAIR_MAX_PER_CYCLE = 40;
+
+function am4RepairSendOne(url) {
+    if (typeof am4RteGameGet === 'function') {
+        return am4RteGameGet(url).then(function (res) {
+            return { ok: !!(res && !res.timedOut), body: (res && res.body) || '' };
+        });
+    }
+    return fetch(url, { credentials: 'include', cache: 'no-store' })
+        .then(function (r) { return r.text().then(function (body) { return { ok: r.ok, body: body || '' }; }); });
+}
+
+// Close Maintenance first, then repair in the background. Leaving the popup open while
+// dozens of planes are repaired one-by-one made the game look frozen on that page.
+function am4RepairRunPerPlane(runID, candidates) {
+    var full = (candidates && candidates.list) || [];
+    var deferred = 0;
+    if (full.length > AM4_REPAIR_MAX_PER_CYCLE) {
+        deferred = full.length - AM4_REPAIR_MAX_PER_CYCLE;
+        full = full.slice(0, AM4_REPAIR_MAX_PER_CYCLE);
+    }
+    if (!full.length) {
+        console.log('[AM4 Bot Log] Per-plane repair: 0 aircraft at/above ' + AM4_CONFIG.wearPercent +
+            '% (scanned ' + (candidates.scanned || 0) +
+            ', skipped rebuild ' + (candidates.skippedRebuild || 0) +
+            ', below wear ' + (candidates.skippedWear || 0) +
+            ', unread wear ' + (candidates.unreadWear || 0) + ').');
+        finishVisualCloseAction(true, false, runID, 'nothing to repair');
+        return;
+    }
+    console.log('[AM4 Bot Log] Per-plane repair: closing Maintenance, then repairing ' + full.length +
+        ' aircraft at/above ' + AM4_CONFIG.wearPercent + '%' +
+        (deferred ? (' (' + deferred + ' more next cycle)') : '') +
+        ' · skipping ' + (candidates.skippedRebuild || 0) + ' in an active rebuild.');
+    // Release the popup lock NOW so the page is usable while requests run.
+    finishVisualCloseAction(true, false, runID,
+        full.length + ' repair(s) planned' +
+        (candidates.skippedRebuild ? (', skipped ' + candidates.skippedRebuild + ' in rebuild') : '') +
+        (deferred ? (', ' + deferred + ' deferred') : ''));
+    if (am4RepairBg.busy) return;
+    am4RepairBg.busy = true;
+    var i = 0, done = 0, failed = 0;
+    function doneBg() {
+        am4RepairBg.busy = false;
+        am4LogAction('repair', '🔧 Per-plane repair finished: ' + done + ' ok' +
+            (failed ? (', ' + failed + ' failed') : '') +
+            ' (scanned ' + (candidates.scanned || 0) +
+            ', below ' + AM4_CONFIG.wearPercent + '%: ' + (candidates.skippedWear || 0) +
+            ', no wear read: ' + (candidates.unreadWear || 0) +
+            (deferred ? (', deferred ' + deferred) : '') + ')');
+        am4SetFleetStatus(done ? 'Maintenance planned' : 'Fleet Healthy', done ? '#10b981' : '#5cb85c');
+    }
+    function next() {
+        if (i >= full.length) { doneBg(); return; }
+        var row = full[i++];
+        am4SetFleetStatus('Repairing ' + i + '/' + full.length, '#38bdf8');
+        am4RepairSendOne(row.url).then(function (res) {
+            var body = String((res && res.body) || '');
+            if (res && res.ok && !/too\s+low|denied|invalid|error|failed|not enough/i.test(body)) {
+                done++;
+            } else {
+                failed++;
+                am4Diag('repair', 'plane ' + row.id + ' wear ' + row.wear + '% — ' +
+                    (body ? body.replace(/\s+/g, ' ').slice(0, 120) : 'request failed'));
+            }
+        }).catch(function (e) {
+            failed++;
+            am4Diag('repair', 'plane ' + row.id + ': ' + e);
+        }).then(function () {
+            setTimeout(next, am4Jitter(900));
+        });
+    }
+    setTimeout(next, 300);
+}
+
+function am4RepairRunBulkFallback(runID) {
+    am4MaintWaitFor('repair', runID, findBulkRepair, AM4_MAINT_PANEL_TIMEOUT_MS, function(bulkBtn) {
+        humanClick(bulkBtn);
+        am4MaintWaitFor('repair', runID, findBulkRepairPanelReady, AM4_MAINT_SUBPANEL_TIMEOUT_MS, function() {
+            if (!selectConfiguredWearThreshold()) {
+                finishVisualCloseAction(true, false, runID,'wear % not offered by the game');
+                return;
+            }
+            am4MaintWaitFor('repair', runID, findBulkRepairSubmit, AM4_MAINT_SUBMIT_TIMEOUT_MS, function(submitBtn) {
+                var clicked = humanClick(submitBtn);
+                am4MaintStep('repair', runID, 1500, function() {
+                    finishVisualCloseAction(true, !clicked, runID, clicked ?'repair planned (bulk fallback)' : 'submit click failed');
+                });
+            }, function() {
+                var resultPanel = document.getElementById('repairRes') || document.getElementById('maintPlanAction');
+                if (!resultPanel) {
+                    finishVisualCloseAction(true, true, runID,'repair panel did not render');
+                    return;
+                }
+                console.log("[AM4 Bot Log] Repair scan complete: no aircraft above the " +
+                    AM4_CONFIG.wearPercent +"% wear limit (the game offers no submit).");
+                finishVisualCloseAction(true, false, runID,'nothing to repair');
+            });
+        }, function() {
+            finishVisualCloseAction(true, true, runID,'bulk repair panel did not render in time');
+        });
+    }, function() {
+        finishVisualCloseAction(true, true, runID,'bulk repair loader did not appear (plan tab still loading?)');
+    });
+}
+
 function runStandaloneRepairSequence(runID) {
     am4SetFleetStatus('Repair running','#38bdf8');
     if (!openMaintenancePopup()) {
         finishVisualCloseAction(true, true, runID,'maintenance menu not reachable');
         return;
     }
-    // Wait for the popup's Plan tab rather than assuming it is there after 2 s.
     am4MaintWaitFor('repair', runID, findPlanTab, AM4_MAINT_SUBPANEL_TIMEOUT_MS, function(planTab) {
         humanClick(planTab);
-
-        // The Plan tab renders the WHOLE fleet (~950 KB at ~470 aircraft, ~1.6 s before
-        // its loaders are clickable). This used to be a flat 800 ms guess.
-        am4MaintWaitFor('repair', runID, findBulkRepair, AM4_MAINT_PANEL_TIMEOUT_MS, function(bulkBtn) {
-            humanClick(bulkBtn);
-
-            am4MaintWaitFor('repair', runID, findBulkRepairPanelReady, AM4_MAINT_SUBPANEL_TIMEOUT_MS, function() {
-                // No exact wear match means the plan would go out at whatever value the
-                // dropdown happened to show. Abort - do not guess with real money.
-                if (!selectConfiguredWearThreshold()) {
-                    finishVisualCloseAction(true, false, runID,'wear % not offered by the game');
-                    return;
-                }
-
-                // The submit only appears once the preview AJAX lands. This used to sleep a
-                // flat 600 ms and look ONCE - the same shape as the bug that silently broke
-                // Auto-Check when the fleet outgrew its 1200 ms guess. It has not bitten here
-                // only because the repair preview is tiny (~1 KB) next to the ~950 KB Plan tab,
-                // so polling closes it before the fleet grows into it too.
-                am4MaintWaitFor('repair', runID, findBulkRepairSubmit, AM4_MAINT_SUBMIT_TIMEOUT_MS, function(submitBtn) {
-                    // Click exactly the control that was verified - never a document-wide
-                    // search for an English caption, which can hit hidden leftovers.
-                    var clicked = humanClick(submitBtn);
-                    am4MaintStep('repair', runID, 1500, function() {
-                        finishVisualCloseAction(true, !clicked, runID, clicked ?'repair planned' : 'submit click failed');
-                    });
-                }, function() {
-                    // No submit after a full wait. That is genuinely ambiguous, so it is
-                    // resolved by what IS on screen: a rendered result panel with no submit
-                    // means nothing is above the wear limit; no panel at all means the AJAX
-                    // never arrived, which is a"come back shortly" , not a healthy fleet.
-                    var resultPanel = document.getElementById('repairRes') || document.getElementById('maintPlanAction');
-                    if (!resultPanel) {
-                        finishVisualCloseAction(true, true, runID,'repair panel did not render');
-                        return;
-                    }
-                    console.log("[AM4 Bot Log] Repair scan complete: no aircraft above the " +
-                        AM4_CONFIG.wearPercent +"% wear limit (the game offers no submit).");
-                    finishVisualCloseAction(true, false, runID,'nothing to repair');
-                });
-            }, function() {
-                finishVisualCloseAction(true, true, runID,'bulk repair panel did not render in time');
-            });
+        // Wait for the Plan list (individual Repair buttons) — same page that shows
+        // maint_plan_do.php?type=repair&id=… for each aircraft.
+        am4MaintWaitFor('repair', runID, findPlanReadyForPerPlaneRepair, AM4_MAINT_PANEL_TIMEOUT_MS, function() {
+            var candidates = am4RepairCollectCandidates();
+            if (candidates.scanned > 0) {
+                am4RepairRunPerPlane(runID, candidates);
+                return;
+            }
+            console.log('[AM4 Bot Log] No per-plane Repair buttons on the Plan tab — using bulk repair fallback.');
+            am4RepairRunBulkFallback(runID);
         }, function() {
-            finishVisualCloseAction(true, true, runID,'bulk repair loader did not appear (plan tab still loading?)');
+            finishVisualCloseAction(true, true, runID,'maintenance plan did not render in time');
         });
     }, function() {
         finishVisualCloseAction(true, true, runID,'plan tab not reachable');
@@ -4307,7 +4590,7 @@ function finishVisualCloseAction(isRepairModule, retrySoon, runID, note) {
     var failed = retrySoon || (note === 'submit click failed') || (note === 'wear % not offered by the game');
     if (failed) {
         am4SetFleetStatus('Needs attention','#f59e0b');
-    } else if (note === 'repair planned' || (note && note.indexOf('A-check') !== -1)) {
+    } else if (note === 'repair planned' || (note && note.indexOf('repair') !== -1 && note.indexOf('planned') !== -1) || (note && note.indexOf('A-check') !== -1)) {
         am4SetFleetStatus('Maintenance planned','#10b981');
     } else {
         am4SetFleetStatus('Fleet Healthy','#5cb85c');
@@ -5024,6 +5307,7 @@ function am4RefreshAllianceMetrics() {
                 var perDay = am4AllianceCellNumber(tds[dailyIndex]);
                 var flights = am4AllianceCellNumber(tds[flightsIndex]);
                 var name = (tds[0] ? (tds[0].innerText || '') : '').replace(/\s+/g,' ').trim();
+                am4ContribProbe(contributed, flights, perDay);
                 if (perDay > 0 || (contributed > 0 && flights > 0)) {
                     am4AllianceCache = {
                         perFlight: (contributed > 0 && flights > 0) ? Math.floor((contributed * 1000) / flights) : am4AllianceCache.perFlight,
@@ -5043,6 +5327,42 @@ function am4RefreshAllianceMetrics() {
     };
     xhr.open('GET','alliance.php?_=' + Date.now(), true);
     xhr.send();
+}
+
+// Contribution per flight, measured from the game's own lifetime Contribution and
+// Flights columns between two reads, labelled with how flights were departed in
+// that window. A switch of method mid-window shows as "old→new".
+var AM4_CONTRIB_PROBE_KEY = 'am4ContribProbe';
+var AM4_CONTRIB_PROBE_MIN_FLIGHTS = 100;
+
+function am4ContribDepartMode() {
+    var cb = document.getElementById('autoDepartCheckbox');
+    if (!cb || !cb.checked) return 'manual';
+    return 'auto · request';
+}
+
+function am4ContribProbe(lifetime, flights, perDay) {
+    if (!(lifetime > 0) || !(flights > 0)) return;
+    var prev = null;
+    try { prev = JSON.parse(localStorage.getItem(AM4_CONTRIB_PROBE_KEY) || 'null'); } catch (e0) { prev = null; }
+    var mode = am4ContribDepartMode();
+    var snap = { at: Date.now(), lifetime: lifetime, flights: flights, mode: mode };
+    var save = function () {
+        try { localStorage.setItem(AM4_CONTRIB_PROBE_KEY, JSON.stringify(snap)); } catch (e1) { /* ignore */ }
+    };
+    if (!prev || !(prev.flights > 0) || flights < prev.flights || lifetime < prev.lifetime) { save(); return; }
+    var dF = flights - prev.flights;
+    var dC = lifetime - prev.lifetime;
+    if (prev.mode !== mode && dF < AM4_CONTRIB_PROBE_MIN_FLIGHTS) { save(); return; }
+    if (dF < AM4_CONTRIB_PROBE_MIN_FLIGHTS) return;
+    if (dF > 0) {
+        var label = prev.mode;
+        var hrs = Math.max(0.01, (snap.at - (prev.at || snap.at)) / 3600000);
+        am4LogAction('alliance', '🤝 Contribution [' + label + ']: +$' + dC.toLocaleString() +
+            ' over ' + dF.toLocaleString() + ' flights = $' + (dC / dF).toFixed(2) + ' per flight · ' +
+            hrs.toFixed(1) + ' h' + (perDay > 0 ? (' · game per-day $' + perDay.toLocaleString()) : ''));
+    }
+    save();
 }
 
 function am4RenderAllianceMetrics() {
@@ -5689,6 +6009,84 @@ function am4ParseFinanceSummary(html) {
     return { income: income, expenses: expenses, net: income - expenses };
 }
 
+
+// ---- Backup / restore of suite settings + queues ----------------------------
+var AM4_BACKUP_KEYS = [
+    'am4Config', 'am4ToggleState', 'am4StrategyCfg', 'am4ExpCfg',
+    'am4RbQueue', 'am4RbAutoRun', 'am4RbRebuiltTotal', 'am4RbTypeTargets',
+    'am4BuildQueue', 'am4ActionLog', 'am4DiagLog', 'am4ContribProbe',
+    'am4FleetWatch', 'am4FleetPrepCreate'
+];
+function am4BackupExport() {
+    var bag = { v: 1, at: new Date().toISOString(), suite: AM4_SUITE_VERSION, data: {} };
+    AM4_BACKUP_KEYS.forEach(function (k) {
+        try {
+            var v = localStorage.getItem(k);
+            if (v != null) bag.data[k] = v;
+        } catch (e) { /* ignore */ }
+    });
+    try {
+        for (var i = 0; i < localStorage.length; i++) {
+            var key = localStorage.key(i);
+            if (key && /^am4/i.test(key) && bag.data[key] == null) bag.data[key] = localStorage.getItem(key);
+        }
+    } catch (e2) { /* ignore */ }
+    var blob = new Blob([JSON.stringify(bag, null, 2)], { type: 'application/json' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'am4-suite-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { try { URL.revokeObjectURL(a.href); a.remove(); } catch (e3) { /* ignore */ } }, 1500);
+    am4LogAction('ops', '💾 Settings backup downloaded');
+}
+function am4BackupImport(file) {
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+        try {
+            var bag = JSON.parse(String(reader.result || ''));
+            var data = (bag && bag.data) ? bag.data : bag;
+            if (!data || typeof data !== 'object') throw new Error('not a suite backup');
+            Object.keys(data).forEach(function (k) {
+                if (!/^am4/i.test(k)) return;
+                try { localStorage.setItem(k, String(data[k])); } catch (eS) { /* ignore */ }
+            });
+            am4LogAction('ops', '💾 Settings restored from backup — reload the page to apply');
+            alert('Backup restored. Reload the Airline Manager page for the suite to pick it up.');
+        } catch (e) {
+            alert('Could not read that backup: ' + e);
+        }
+    };
+    reader.readAsText(file);
+}
+function am4SettingsInjectBackup(panel) {
+    if (!panel || panel.querySelector('#am4SettingsExport')) return;
+    var box = document.createElement('div');
+    box.style.cssText = 'border-top:1px dashed #334155; margin-top:10px; padding-top:8px;';
+    box.innerHTML = "<div class='am4-set-section'>BACKUP / RESTORE</div>" +
+        "<div style='font-size:10px;color:#94a3b8;margin:4px 0;line-height:1.4;'>Download every suite setting and queue, or restore on another device. Reload after restoring.</div>" +
+        "<div style='display:flex;gap:8px;flex-wrap:wrap;align-items:center;'>" +
+        "<button type='button' id='am4SettingsExport' class='am4-btn' style='cursor:pointer;border:none;border-radius:5px;padding:6px 12px;background:#1e3a5f;color:#7dd3fc;font-family:monospace;font-size:12px;'>Download backup</button>" +
+        "<label style='cursor:pointer;border:none;border-radius:5px;padding:6px 12px;background:#334155;color:#e2e8f0;font-family:monospace;font-size:12px;'>Restore…" +
+        "<input type='file' id='am4SettingsImport' accept='application/json,.json' style='display:none;'></label>" +
+        "<button type='button' id='am4SettingsDiag' class='am4-btn' style='cursor:pointer;border:none;border-radius:5px;padding:6px 12px;background:#334155;color:#fbbf24;font-family:monospace;font-size:12px;'>Show diagnostics</button>" +
+        "</div>";
+    panel.appendChild(box);
+    document.getElementById('am4SettingsExport').addEventListener('click', am4BackupExport);
+    document.getElementById('am4SettingsImport').addEventListener('change', function (e) {
+        var f = e.target && e.target.files && e.target.files[0];
+        if (f) am4BackupImport(f);
+        e.target.value = '';
+    });
+    document.getElementById('am4SettingsDiag').addEventListener('click', function () {
+        var lines = (am4DiagLog || []).slice(-30).map(function (r) {
+            return new Date(r.at).toLocaleTimeString() + ' [' + r.mod + '] ' + r.text;
+        });
+        alert(lines.length ? lines.join('\\n') : 'No diagnostics yet.');
+    });
+}
+
 function am4RefreshFinanceMetrics() {
     clearTimeout(am4FinanceTimer);
     var reschedule = function() {
@@ -5778,6 +6176,41 @@ function am4PushAction(mod, text) {
         try { localStorage.setItem(AM4_ACTION_LOG_KEY, JSON.stringify(am4ActionLog)); } catch (e2) { /* storage full */ }
         if (document.getElementById('am4StatusLog')) am4RenderActionLog();
     } catch (e) { /* best-effort */ }
+}
+
+
+// ---- Alerts (desktop + optional Discord webhook) ----------------------------
+var am4AlertLast = {};
+function am4AlertCooldownOk(key, ms) {
+    var now = Date.now();
+    if (am4AlertLast[key] && (now - am4AlertLast[key]) < (ms || 30 * 60 * 1000)) return false;
+    am4AlertLast[key] = now;
+    return true;
+}
+function am4Alert(title, body, key) {
+    key = key || title;
+    if (!am4AlertCooldownOk(key, 20 * 60 * 1000)) return;
+    var text = String(title || 'AM4') + (body ? (': ' + body) : '');
+    try { am4LogAction('alert', '🔔 ' + text); } catch (eL) { /* ignore */ }
+    try {
+        if (AM4_CONFIG.alertDesktop && typeof Notification !== 'undefined') {
+            if (Notification.permission === 'granted') {
+                new Notification(String(title || 'AM4 Suite'), { body: String(body || ''), silent: false });
+            } else if (Notification.permission === 'default') {
+                Notification.requestPermission();
+            }
+        }
+    } catch (eN) { /* ignore */ }
+    var wh = String(AM4_CONFIG.alertDiscordWebhook || '').trim();
+    if (wh && /^https:\/\/discord\.com\/api\/webhooks\//i.test(wh)) {
+        try {
+            fetch(wh, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ content: text.slice(0, 1800) })
+            }).catch(function () { /* ignore */ });
+        } catch (eW) { /* ignore */ }
+    }
 }
 
 function am4LogAction(mod, text) {
@@ -6147,9 +6580,8 @@ setInterval(function() {
 // research_main.php (the same search the game's Research page runs) and the live map
 // globals`routeMarkers` +`airportIconData` to detect which routes already exist.
 //
-// A"good route" = destination runway >= minRwy, one-way distance <= the">= N
-// departures/day" ceiling (floor(24 / deps / 2 * cruiseKph)), and the demand-derived
-// seat split fills the 600-seat plane to >= goodFillPct. Seat weights Y=1/J=2/F=4;
+// A"good route" = destination runway >= minRwy, one-way distance in the strategy band,
+// and demand÷N alone fills the plane to >= goodFillPct (default/floor 90). Seat weights Y=1/J=2/F=3;
 // ticket price Y=0.4d+170, J=0.8d+560, F=1.2d+1200 (all verified live - see
 // GAME_CONTRACTS.md sec. 10). Two fill strategies: 'revenue' (J->Y->F, revenue-optimal)
 // and'economy-first' (Y->J->F, the user's older habit).
@@ -7508,25 +7940,28 @@ function am4StratNs() {
     var cfg = am4StratLoadCfg();
     var longest = am4StratLongestN(cfg);
     var set = {};
-    set[longest] = true;
-    set[Math.min(AM4_STRAT_N_MAX, longest + 1)] = true;
-    set[Math.min(AM4_STRAT_N_MAX, longest + 2)] = true;
-    AM4_STRAT_PRESETS.forEach(function (p) {
-        if (am4StratBand(p, cfg).possible) set[p] = true;
-    });
-    set[am4StratClampN(cfg.n)] = true;
-    return Object.keys(set).map(function (k) { return parseInt(k, 10); }).filter(function (n) {
-        return n >= AM4_STRAT_N_MIN && n <= AM4_STRAT_N_MAX;
-    }).sort(function (a, b) { return a - b; });
+    function addIfPossible(n) {
+        n = am4StratClampN(n);
+        if (am4StratBand(n, cfg).possible) set[n] = true;
+    }
+    // Max-range N plus the next two denser strategies, and the 2/3/4 presets when they fit.
+    addIfPossible(longest);
+    addIfPossible(longest + 1);
+    addIfPossible(longest + 2);
+    AM4_STRAT_PRESETS.forEach(addIfPossible);
+    addIfPossible(cfg.n);
+    var out = Object.keys(set).map(function (k) { return parseInt(k, 10); })
+        .sort(function (a, b) { return a - b; });
+    // Always show at least the max-range N so the panel is never empty.
+    if (!out.length) out = [longest];
+    return out;
 }
 
+// Rebuild / Explorer dropdowns must match the Strategy panel buttons — never invent
+// higher N values (the old loop went from max-range N up to 24, which offered 7× when
+// the panel only showed 4× for this aircraft).
 function am4StratOptionNs() {
-    var cfg = am4StratLoadCfg();
-    var start = am4StratLongestN(cfg);
-    var out = [];
-    for (var i = start; i <= AM4_STRAT_N_MAX; i++) out.push(i);
-    if (out.indexOf(cfg.n) === -1) out.push(cfg.n);
-    return out.sort(function (a, b) { return a - b; });
+    return am4StratNs();
 }
 
 //================================================================================
@@ -7537,6 +7972,52 @@ function am4StratOptionNs() {
 // many fit in 24 h AND the demand fills each. Flight time is VERIFIED from AM4's
 // own costIndex() JS: one-way time = dist / (cruiseKph × speedMult) at cost index 200.
 // Easy uses ×1.5; Realism uses ×1.0 (true cruise). So N legs fit iff dist ≤ 24·realSpeed/N.
+
+// ---- Alliance contribution estimate (am4 formulae.md, R²=1) ------------------
+// Per flying hour ≈ k · speed · (3−CI/100). k = 0.0064 (<6000), 0.0032 (6000–10000), 0.0048 (>10000).
+// Speed v = cruise · (0.0035·CI + 0.3). Optimal CI for short hops ≈ 107; CI200 maximises income.
+function am4ContribK(distKm) {
+    var d = Number(distKm) || 0;
+    if (d < 6000) return 0.0064;
+    if (d <= 10000) return 0.0032;
+    return 0.0048;
+}
+function am4ContribSpeed(cruiseKph, ci) {
+    var u = Number(cruiseKph) || 0;
+    var c = Number(ci);
+    if (!isFinite(c)) c = 200;
+    return u * (0.0035 * c + 0.3);
+}
+function am4ContribPerHour(distKm, cruiseKph, ci) {
+    var k = am4ContribK(distKm);
+    var v = am4ContribSpeed(cruiseKph, ci);
+    var c = Number(ci); if (!isFinite(c)) c = 200;
+    return k * v * (3 - c / 100);
+}
+function am4ContribPerDay(distKm, cruiseKph, ci, flightsPerDay) {
+    var n = Number(flightsPerDay) || 0;
+    if (n <= 0) return 0;
+    var c = Number(ci); if (!isFinite(c)) c = 200;
+    var v = am4ContribSpeed(cruiseKph, c);
+    if (v <= 0) return 0;
+    var hours = (Number(distKm) || 0) / v;
+    return am4ContribPerHour(distKm, cruiseKph, c) * hours * n;
+}
+function am4ContribBestCi(distKm) {
+    var d = Number(distKm) || 0;
+    if (d >= 10000) return 200;
+    return 107;
+}
+function am4ContribHintHtml(distKm, cruiseKph, flightsPerDay) {
+    var ciNow = am4FleetRouteCiDefault();
+    var ciBest = am4ContribBestCi(distKm);
+    var a = Math.round(am4ContribPerDay(distKm, cruiseKph, ciNow, flightsPerDay));
+    var b = Math.round(am4ContribPerDay(distKm, cruiseKph, ciBest, flightsPerDay));
+    return 'Est. alliance $/day · CI' + ciNow + ': ~$' + a.toLocaleString() +
+        (ciBest !== ciNow ? (' · CI' + ciBest + ' (contrib): ~$' + b.toLocaleString()) : '') +
+        ' · income still best near CI200';
+}
+
 var AM4_STRAT_KEY = 'am4StrategyCfg';
 var AM4_STRAT_REALSPEED_MULT_EASY = 1.5; // verified Easy costIndex multiplier
 var AM4_STRAT_REALSPEED_MULT_REALISM = 1.0; // Realism has no Easy speed boost
@@ -7562,6 +8043,25 @@ function am4StratLoadCfg() {
     return cfg;
 }
 function am4StratSaveCfg(cfg) { try { localStorage.setItem(AM4_STRAT_KEY, JSON.stringify(cfg)); } catch (e) { /* ignore */ } }
+function am4StratContribUpdate() {
+    var el = document.getElementById('am4StratContrib');
+    if (!el) {
+        var host = document.getElementById('am4StratPanel') || document.getElementById('am4StrategyPanel');
+        if (!host) return;
+        el = document.createElement('div');
+        el.id = 'am4StratContrib';
+        el.style.cssText = 'font-size:10px;color:#94a3b8;margin:6px 0;line-height:1.45;';
+        host.appendChild(el);
+    }
+    try {
+        var cfg = am4StratLoadCfg();
+        var band = am4StratBand(cfg.n, cfg);
+        var mid = band && band.possible ? Math.round((band.lo + band.hi) / 2) : 0;
+        var cruise = am4StratCruiseKph(cfg);
+        el.innerHTML = mid ? am4ContribHintHtml(mid, cruise, cfg.n) :
+            'Set a possible strategy band to see estimated alliance contribution.';
+    } catch (eC) { el.innerText = ''; }
+}
 function am4StratCruiseKph(cfg) { return (cfg && cfg.modded === false) ? am4StratCruiseStock() : am4StratCruiseMod(); }
 function am4StratRealSpeed(cfg) { return am4StratCruiseKph(cfg) * am4StratRealSpeedMult(); }
 function am4StratKphLabel(kph, suffix) {
@@ -7655,6 +8155,7 @@ function am4AircraftFetchCapacityFallback(typeId) {
 }
 
 function am4StrategyRender() {
+    try { setTimeout(am4StratContribUpdate, 0); } catch (eSC) { /* ignore */ }
     var tid = am4AircraftTypeId();
     // Heal stale saves: Trent 972 labelled but cruise still 945/1040 from a sibling engine header.
     if (am4AircraftCurrent) {
@@ -7689,7 +8190,14 @@ function am4StrategyRender() {
         });
     }
     var custom = document.getElementById('am4StratNCustom');
-    if (custom && String(custom.value) !== String(cfg.n)) custom.value = cfg.n;
+    if (custom) {
+        var shownNs = am4StratNs();
+        var maxShown = shownNs.length ? Math.max.apply(null, shownNs) : AM4_STRAT_N_MAX;
+        var minShown = shownNs.length ? Math.min.apply(null, shownNs) : AM4_STRAT_N_MIN;
+        custom.min = String(minShown);
+        custom.max = String(maxShown);
+        if (String(custom.value) !== String(cfg.n)) custom.value = cfg.n;
+    }
     var speedSel = document.getElementById('am4StratSpeed');
     if (speedSel) {
         var engLbl = am4AircraftProfile().engineName ? (' · ' + am4AircraftProfile().engineName) : '';
@@ -7751,7 +8259,7 @@ var AM4_EXP_DEFAULT_CFG = {
     minKm: 0,
     minRwy: 0,
     distCap: 14500,
-    goodFillPct: 99,
+    goodFillPct: 90,
     throttleMs: 350, // delay between country requests (ban-safety)
     expAggressiveScan: false, // turbo: parallel countries + throttle can go to 0
     expScanParallel: 2 // countries per batch when turbo (1–4)
@@ -7807,7 +8315,8 @@ function am4ExpLoadCfg() {
     cfg.minKm = Math.min(Math.max(cfg.minKm, 0), cfg.rangeKm);
     cfg.distCap = Math.min(Math.max(cfg.distCap, 1000), 20000);
     cfg.minRwy = Math.min(Math.max(cfg.minRwy, 0), 20000);
-    cfg.goodFillPct = Math.min(Math.max(cfg.goodFillPct, 0), 100);
+    // Demand÷N must fill ≥90% of the plane (Explorer + Rebuild share this floor).
+    cfg.goodFillPct = Math.min(Math.max(cfg.goodFillPct, 90), 100);
     cfg.expScanParallel = Math.min(Math.max(parseInt(cfg.expScanParallel, 10) || 2, 1), 4);
     var throttleMin = cfg.expAggressiveScan ? 0 : 100;
     cfg.throttleMs = Math.min(Math.max(cfg.throttleMs, throttleMin), 5000);
@@ -8667,6 +9176,9 @@ function am4ExpFill(order, caps, d, cfg) {
             }
         }
     }
+    // Fill gate uses demand÷N packing only — physical/routable padding must not inflate %.
+    var demandUsed = am4PaxSeatSlots(s.y, s.j, s.f);
+    var demandFillPct = cap > 0 ? Math.round(demandUsed / cap * 100) : 0;
     var topOrder = am4PaxFillTopOrder(cfg);
     s = am4PaxSeatFillPhysical(s, cap, topOrder);
     if (charter) s.f = 0;
@@ -8675,11 +9187,11 @@ function am4ExpFill(order, caps, d, cfg) {
     s = am4PaxSeatBoostThinClasses(s, cap, topOrder);
     if (charter) s.f = 0;
     var p = am4ExpPrices(d);
-    var used = am4PaxSeatSlots(s.y, s.j, s.f);
     return {
         s: s,
         revPerDep: Math.round(s.y * p.y + s.j * p.j + s.f * p.f),
-        fillPct: cap > 0 ? Math.round(used / cap * 100) : 0
+        fillPct: demandFillPct,
+        demandFillPct: demandFillPct
     };
 }
 
@@ -9153,7 +9665,8 @@ function am4ExpBuildPanel() {
     h.push("<div id='am4ExpScoringBody'>");
     h.push(am4ExpScoringModeHTML(cfg));
     h.push("</div>");
-    h.push("<div class='am4-exp-row'>" + am4ExpNumCell('Fill ≥ (%)','goodFillPct', cfg) + am4ExpNumCell('Min runway (ft)','minRwy', cfg) +"</div>");
+    h.push("<div class='am4-exp-row'><label>Fill ≥ (%) demand÷N</label><input type='number' data-exp-key='goodFillPct' min='90' max='100' value='" +
+        cfg.goodFillPct +"'>" + am4ExpNumCell('Min runway (ft)','minRwy', cfg) +"</div>");
     h.push("<div class='am4-exp-row'>" + am4ExpNumCell('Throttle (ms)','throttleMs', cfg) +
         "<label style='margin-left:12px; cursor:pointer; font-size:10px; color:#94a3b8;'>" +
         "<input type='checkbox' id='am4ExpAggressiveScan'" + (cfg.expAggressiveScan ? " checked" : "") +
@@ -9231,7 +9744,15 @@ function am4ExpBuildPanel() {
     if (stratCustom && !stratCustom.getAttribute('data-am4-bound')) {
         stratCustom.setAttribute('data-am4-bound','1');
         stratCustom.addEventListener('change', function () {
-            var c = am4StratLoadCfg(); c.n = am4StratClampN(this.value); am4StratSaveCfg(c); am4StrategyRender();
+            var c = am4StratLoadCfg();
+            var n = am4StratClampN(this.value);
+            var shown = am4StratNs();
+            if (shown.indexOf(n) === -1) {
+                n = shown.length ? shown[shown.length - 1] : n;
+            }
+            c.n = n;
+            am4StratSaveCfg(c);
+            am4StrategyRender();
         });
     }
     var stratType = document.getElementById('am4StratType');
@@ -9529,9 +10050,17 @@ function am4ExpHubRouteRows(res) {
         // dest label for the confirm shown IN THE RESULTS TAB (that tab has no airport dictionary)
         var destLbl = enc((String(g.pair || '').split('-')[1] || g.dest || String(g.arrId || '')));
         var cargoRow = !!(g.cargo || (g.cfg && (g.cfg.l || g.cfg.h)));
+        var depsN = (g.deps != null && g.deps > 0) ? g.deps : 1;
         var demandTxt = cargoRow
-            ? ((g.demand && g.demand.l || 0) +" / " + (g.demand && g.demand.h || 0))
-            : (g.demand.y +" / " + g.demand.j +" / " + g.demand.f);
+            ? ((g.demand && g.demand.l || 0) +" / " + (g.demand && g.demand.h || 0) +
+                "<div class='dim' style='font-size:10px;'>÷" + depsN + ": " +
+                Math.floor((g.demand && g.demand.l || 0) / depsN) +" / " +
+                Math.floor((g.demand && g.demand.h || 0) / depsN) +"</div>")
+            : (g.demand.y +" / " + g.demand.j +" / " + g.demand.f +
+                "<div class='dim' style='font-size:10px;'>÷" + depsN + ": " +
+                Math.floor(g.demand.y / depsN) +" / " +
+                Math.floor(g.demand.j / depsN) +" / " +
+                Math.floor(g.demand.f / depsN) +"</div>");
         var cfgTxt = cargoRow
             ? ("L" + (g.cfg.l || 0) +" H" + (g.cfg.h || 0) +
                 (g.conf ? (" (" + g.conf.pctL + "%/" + g.conf.pctH + "%)") : ""))
@@ -9605,8 +10134,8 @@ function am4ExpResultsHTML(results, cfg) {
                 ? "<p class='dim' style='padding:8px 12px;'>No good routes (runway &ge; " + am4ExpFmt(cfg.minRwy) +" ft, band " + am4ExpFmt(cfg.bandLo) +"&ndash;" + am4ExpFmt(cfg.bandHi) +" km, fills &ge; " + cfg.goodFillPct +"% at " + stratN +" flights/24h) in the scanned countries.</p>"
                 :"<table class='routes'><thead><tr>" +
                     "<th>Route</th><th>Destination</th><th class='num'>km</th><th class='num'>Dep/day</th><th class='num'>" +
-                    (cargoMode ? "Demand L/H" :"Demand Y/J/F") +"</th>" +
-                    "<th class='num'>" + (cargoMode ? "Load L/H" :"Seat config") +"</th><th class='num'>Fill</th><th class='num'>$/day</th><th class='num'>Status</th><th class='num'>Build</th>" +
+                    (cargoMode ? "Demand L/H (day ÷N)" :"Demand Y/J/F (day ÷N)") +"</th>" +
+                    "<th class='num'>" + (cargoMode ? "Load L/H" :"Seat config") +"</th><th class='num'>Fill (demand)</th><th class='num'>$/day</th><th class='num'>Status</th><th class='num'>Build</th>" +
                     "</tr></thead><tbody>" + am4ExpHubRouteRows(r) +"</tbody></table>") +
         "</details>";
     }).join('');
@@ -9644,7 +10173,7 @@ function am4ExpResultsHTML(results, cfg) {
             "(" + am4ExpFmt(cfg.cruiseKph) +" kph &times;" +
             ((typeof am4StratRealSpeedMult === 'function') ? am4StratRealSpeedMult() : 1.5) +
             " = " + am4ExpFmt(Math.round(cfg.realSpeed)) +" kph real) &middot; " +
-            "demand&divide;" + stratN +" per flight &middot; $/day = rev&times;" + stratN +" &middot; Min runway <b>" + am4ExpFmt(cfg.minRwy) +" ft</b> &middot; Fill &ge; <b>" + cfg.goodFillPct +"%</b></div>" ,
+            "demand&divide;" + stratN +" per flight &middot; $/day = rev&times;" + stratN +" &middot; Min runway <b>" + am4ExpFmt(cfg.minRwy) +" ft</b> &middot; Demand fill &ge; <b>" + cfg.goodFillPct +"%</b></div>" ,
         "<div class='cards'>",
         "<div class='card'><div class='n'>" + hubs.length +"</div><div class='l'>Hubs analysed</div></div>" ,
         "<div class='card'><div class='n'>" + am4ExpFmt(totGood) +"</div><div class='l'>Good routes</div></div>" ,
@@ -9660,7 +10189,7 @@ function am4ExpResultsHTML(results, cfg) {
         "<h2>Routes per hub</h2>",
         hubBlocks,
         "<div class='note'>&quot;Good route&quot; = runway &ge; " + am4ExpFmt(cfg.minRwy) +" ft, one-way distance in the strategy band <b>" + am4ExpFmt(cfg.bandLo) +"&ndash;" + am4ExpFmt(cfg.bandHi) +
-            " km</b> (so the plane does exactly <b>" + stratN +" flights/24h</b>), and the demand&divide;" + stratN +" seat split fills the " + cfg.seats +"-seat " + am4ExpEsc(am4AircraftName()) +" to &ge; " + cfg.goodFillPct +"%. " +
+            " km</b> (so the plane does exactly <b>" + stratN +" flights/24h</b>), and demand&divide;" + stratN +" alone fills the " + cfg.seats +"-seat " + am4ExpEsc(am4AircraftName()) +" to &ge; " + cfg.goodFillPct +"% (empty padding does not count). " +
             "<b>&#9733; = the longest routes in the band</b> (top third by distance = greatest distance, highest ticket price) &mdash; those are sorted to the top and flagged; unstarred in-band routes are shorter and lower priority. " +
             "<b>Only airports meeting the min-runway filter are shown</b> &mdash; a hub&rsquo;s routes flown by other types (shorter runways) do not appear here. " +
             "<b>Flights/24h = your chosen strategy N</b> (flight time/leg = dist&nbsp;/&nbsp;(" + am4ExpFmt(cfg.cruiseKph) +"&nbsp;kph&times;" +
@@ -10080,6 +10609,7 @@ function am4FleetBuildPanel() {
         "<button id='am4FleetBuyCargoMore' style='display:none; cursor:pointer; border:none; border-radius:5px; padding:6px 12px; font-family:monospace; font-size:11px; font-weight:bold; background:#1e3a5f; color:#7dd3fc;'>Auto-order cargo 1-by-1</button>" +
         "<span id='am4FleetBuyMsg' style='font-size:10px; color:#38bdf8; word-break:break-word; flex-grow:1;'></span></div>" +
         "<div style='font-size:9px; color:#64748b; margin-top:8px; border-top:1px dashed #334155; padding-top:6px;'>Set seating / cargo holds before ordering — the game will not accept an empty config. Pax: Y/J/F. Cargo: Heavy aft/fwd + Large aft/fwd; cargo orders are 1 aircraft per send. After ~4 h delivery, CO₂ −10% / Speed +10% / Fuel −10% are applied automatically. Caps: \"Max aircraft per order\" and \"Aircraft order $ cap\" in ⚙.</div>" +
+        "<div id='am4FleetSellHost' style='margin-top:10px;'></div>" +
         "<div id='am4FleetModHost' style='margin-top:10px;'></div>" +
         "<div id='am4FleetBuildHost' style='margin-top:10px;'></div>" +
         "<div class='am4-fleet-sec' style='color:#f59e0b; font-size:11px; font-weight:bold; letter-spacing:0.5px; border-top:1px dashed #334155; padding-top:6px; margin-top:8px;'>BUILD ROUTE · assign an aircraft at base</div>" +
@@ -10160,6 +10690,12 @@ function am4FleetBuildPanel() {
     am4FleetRenderParkedPicker();
     am4FleetReloadOrderAndLists();
     am4FleetEmbedTools();
+    if (typeof am4SellRender === 'function') am4SellRender(false);
+    try { if (typeof am4ReplaceBuildPanel === 'function') am4ReplaceBuildPanel(); } catch (eRep) { /* ignore */ }
+    try {
+        var ciEl0 = document.getElementById('am4RteCi');
+        if (ciEl0) ciEl0.value = String(am4FleetRouteCiDefault());
+    } catch (eCi0) { /* ignore */ }
     if (typeof am4FleetPrepCreateResume === 'function') am4FleetPrepCreateResume();
     am4AircraftRefreshCatalog().then(function () {
         am4AircraftFillSelect(document.getElementById('am4FleetType'), am4AircraftTypeId());
@@ -10750,29 +11286,34 @@ function am4FleetPlacePaxViaOrderUrl(hubId, hubName, reg, cfg, beforeOpt) {
                 ' hub=' + liveHub + ' r=' + reg + ' engine=' + engId +
                 ' seats Y' + e + '/J' + b + '/F' + f);
             return am4FleetSendOrder(url).then(function (body) {
-                var refused = /too low|not enough|insufficient|cannot afford|account low|denied|invalid/i.test(body || '');
-                var hint = am4FleetOrderBodyHint(body);
+                // Keep this tight — bare "invalid"/"denied" match random page HTML.
+                var refusedBody = (typeof am4FleetOrderLooksRefused === 'function')
+                    ? am4FleetOrderLooksRefused(body)
+                    : /too low|not enough (money|cash|funds)|insufficient (funds|cash|money)|cannot afford|account low/i.test(body || '');
                 return new Promise(function (resolve) {
                     setTimeout(function () {
                         am4FleetReadState().then(function (after) {
                             am4FleetClearOrderHost();
                             var nowPending = after.header ? after.header.pending : null;
                             var delta = (before != null && nowPending != null) ? (nowPending - before) : null;
+                            var refused = refusedBody || (delta != null && delta < 1);
                             resolve({
                                 ok: !!(delta && delta >= 1),
-                                refused: refused || (delta != null && delta < 1),
+                                refused: refused,
                                 before: before,
                                 nowPending: nowPending,
                                 delta: delta,
                                 reg: reg,
-                                hint: hint || (refused ?'order refused by game' : ''),
+                                hint: (typeof am4FleetOrderResultHint === 'function')
+                                    ? am4FleetOrderResultHint(body, refused, before, nowPending, delta)
+                                    : (am4FleetOrderBodyHint(body) || (refused ? 'order refused by game' : '')),
                                 nativeUrl: url
                             });
                         }).catch(function () {
                             am4FleetClearOrderHost();
                             resolve({ ok: false, refused: true, before: before, reg: reg });
                         });
-                    }, 2500);
+                    }, 2800);
                 });
             });
         });
@@ -11443,7 +11984,7 @@ function am4FleetWatchTick() {
             item.modifySent = true;
             am4FleetWatchSave(list);
             console.log('[AM4 Bot Log] Post-delivery modify: ' + url);
-            return fetch(url, { credentials: 'include'}).then(function (r) { return r.text(); }).then(function () {
+            return am4RteGameGet(url).then(function () {
                 am4FleetWatchFinishItem(list, item, 'modify sent');
                 am4FleetSetBuyMsg('Delivery of ' + item.reg + ' found — applying CO₂/Speed/Fuel.','#10b981');
                 if (AM4_CONFIG.deliveryWatchRoute && typeof am4OpsTryRouteDelivered === 'function') {
@@ -11515,6 +12056,472 @@ function am4FleetEmbedTools() {
         if (qp) qp.style.display = 'block';
         if (typeof am4BuildRenderQueue === 'function') am4BuildRenderQueue();
     }
+}
+
+// ---- Sell aircraft by type -------------------------------------------------------
+// The game's Sell control lives on each aircraft's fleet_details.php page. Its URL is read
+// from that page for every aircraft instead of being hard-coded, and a sale only counts once
+// the aircraft is gone from fleet.php?type=<id>. Aircraft in an active Rebuild are skipped.
+var am4Sell = { running: false, stop: false, rows: [], key: '' };
+var AM4_SELL_GAP_MS = 1500;
+
+function am4SellRebuildIds() {
+    var ids = {};
+    try {
+        (typeof am4RbQueue !== 'undefined' ? am4RbQueue : []).forEach(function (j) {
+            if (j && j.aircraftId && AM4_RB_ACTIVE.indexOf(j.state) !== -1) ids[String(j.aircraftId)] = true;
+        });
+    } catch (e) { /* rebuild queue not loaded */ }
+    return ids;
+}
+
+function am4SellGroups(rows) {
+    var groups = {};
+    (rows || []).forEach(function (r) {
+        var key = String(r.typeId || '');
+        if (!key) return;
+        if (!groups[key]) groups[key] = { key: key, typeId: r.typeId, model: String(r.model || '').trim() || ('type ' + key), rows: [] };
+        groups[key].rows.push(r);
+    });
+    return Object.keys(groups).map(function (k) { return groups[k]; })
+        .sort(function (a, b) { return a.model.localeCompare(b.model); });
+}
+
+function am4SellCurrentGroup() {
+    var sel = document.getElementById('am4SellType');
+    var key = sel ? sel.value : am4Sell.key;
+    var groups = am4SellGroups(am4Sell.rows);
+    for (var i = 0; i < groups.length; i++) if (groups[i].key === key) return groups[i];
+    return null;
+}
+
+function am4SellTargets(group) {
+    if (!group) return [];
+    var rb = am4SellRebuildIds();
+    var baseOnly = !!((document.getElementById('am4SellBaseOnly') || {}).checked);
+    return group.rows.filter(function (r) {
+        if (rb[String(r.planeId)]) return false;
+        if (baseOnly && !AM4_FLEET_AT_BASE_RE.test(r.status || '')) return false;
+        return true;
+    });
+}
+
+function am4SellMsg(text, color) {
+    var el = document.getElementById('am4SellMsg');
+    if (el) { el.innerText = text; el.style.color = color || '#38bdf8'; }
+}
+
+function am4SellRenderInfo() {
+    var info = document.getElementById('am4SellInfo');
+    if (!info) return;
+    var g = am4SellCurrentGroup();
+    if (!g) { info.innerHTML = 'no aircraft read'; return; }
+    var rb = am4SellRebuildIds();
+    var routed = 0, base = 0, maint = 0, inRb = 0;
+    g.rows.forEach(function (r) {
+        if (rb[String(r.planeId)]) inRb++;
+        if (/Maintenance/i.test(r.status || '')) maint++;
+        else if (AM4_FLEET_AT_BASE_RE.test(r.status || '')) base++;
+        else routed++;
+    });
+    var n = am4SellTargets(g).length;
+    info.innerHTML = am4FleetEsc(g.model) + ': <b>' + g.rows.length + '</b> owned · ' + routed + ' routed · ' +
+        base + ' at base · ' + maint + ' maint' +
+        (inRb ? " · <span style='color:#f59e0b;'>" + inRb + ' in a rebuild (skipped)</span>' : '') +
+        "<br>Will sell: <b style='color:#fca5a5;'>" + n + '</b>';
+    var all = document.getElementById('am4SellAll');
+    if (all) all.innerText = 'Sell all ' + n;
+}
+
+function am4SellSetRunning(on) {
+    am4Sell.running = on;
+    ['am4SellOne', 'am4SellAll', 'am4SellType', 'am4SellBaseOnly'].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) el.disabled = on;
+    });
+    var stop = document.getElementById('am4SellStop');
+    if (stop) stop.style.display = on ? '' : 'none';
+}
+
+function am4SellRender(force) {
+    var host = document.getElementById('am4FleetSellHost');
+    if (!host) return;
+    if (!document.getElementById('am4SellType')) {
+        host.innerHTML =
+            "<div class='am4-fleet-sec' style='color:#f59e0b; font-size:11px; font-weight:bold; letter-spacing:0.5px; border-top:1px dashed #334155; padding-top:6px;'>SELL AIRCRAFT · by type</div>" +
+            "<div style='font-size:10px; color:#94a3b8; margin:5px 0; line-height:1.4;'>Sells every aircraft of the chosen type, one at a time, through the Sell button on each aircraft's details page. The sale price depends on where the aircraft is. This cannot be undone — run <b>Sell 1 (test)</b> first.</div>" +
+            "<div class='am4-exp-row' style='display:flex; justify-content:space-between; align-items:center; gap:8px; margin:5px 0;'><label style='color:#94a3b8;'>Type</label><select id='am4SellType' style='max-width:250px; background:#1e293b; border:1px solid #475569; color:#e2e8f0; border-radius:4px; padding:2px 5px; font-family:monospace; font-size:12px;'><option>loading…</option></select></div>" +
+            "<label style='display:block; font-size:10px; color:#94a3b8; margin:4px 0;'><input type='checkbox' id='am4SellBaseOnly'> Only aircraft at base (Parked / Grounded)</label>" +
+            "<label style='display:block; font-size:10px; color:#94a3b8; margin:4px 0;'><input type='checkbox' id='am4SellKeep'" +
+            (AM4_CONFIG.sellAutoContinue ? " checked" : "") + "> Keep selling as more of this type land</label>" +
+            "<div id='am4SellInfo' style='font-size:11px; color:#cbd5e1; margin:4px 0; line-height:1.6;'></div>" +
+            "<div class='am4-exp-btnrow' style='display:flex; gap:8px; margin-top:6px; align-items:center; flex-wrap:wrap;'>" +
+            "<button id='am4SellOne' style='cursor:pointer; border:none; border-radius:5px; padding:6px 12px; font-family:monospace; font-size:12px; font-weight:bold; background:#334155; color:#e2e8f0;'>Sell 1 (test)</button>" +
+            "<button id='am4SellAll' style='cursor:pointer; border:none; border-radius:5px; padding:6px 12px; font-family:monospace; font-size:12px; font-weight:bold; background:#7f1d1d; color:#fecaca;'>Sell all</button>" +
+            "<button id='am4SellStop' style='display:none; cursor:pointer; border:none; border-radius:5px; padding:6px 12px; font-family:monospace; font-size:11px; font-weight:bold; background:#334155; color:#fca5a5;'>Stop</button>" +
+            "<span id='am4SellRefresh' title='Re-read the fleet' style='cursor:pointer; color:#38bdf8; padding:0 6px;'>⟳</span>" +
+            "<span id='am4SellMsg' style='font-size:10px; color:#38bdf8; word-break:break-word; flex-grow:1;'></span></div>";
+        document.getElementById('am4SellType').addEventListener('change', function () {
+            am4Sell.key = this.value;
+            am4SellRenderInfo();
+        });
+        document.getElementById('am4SellBaseOnly').addEventListener('change', am4SellRenderInfo);
+        var keepEl = document.getElementById('am4SellKeep');
+        if (keepEl) keepEl.addEventListener('change', function () {
+            AM4_CONFIG.sellAutoContinue = !!this.checked;
+            try { saveAm4Config(); } catch (eK) { /* ignore */ }
+            if (AM4_CONFIG.sellAutoContinue) am4SellAutoArm();
+            else am4SellAutoDisarm();
+        });
+        document.getElementById('am4SellOne').addEventListener('click', function () { am4SellStart(1); });
+        document.getElementById('am4SellAll').addEventListener('click', function () { am4SellStart(0); });
+        document.getElementById('am4SellStop').addEventListener('click', function () {
+            am4Sell.stop = true;
+            am4SellMsg('stopping after the current aircraft…', '#f59e0b');
+        });
+        document.getElementById('am4SellRefresh').addEventListener('click', function () {
+            if (!am4Sell.running) am4SellRender(true);
+        });
+    }
+    var sel = document.getElementById('am4SellType');
+    return am4FleetListAllRows(!!force).then(function (rows) {
+        am4Sell.rows = rows || [];
+        var groups = am4SellGroups(am4Sell.rows);
+        var want = am4Sell.key || sel.value;
+        sel.innerHTML = groups.length
+            ? groups.map(function (g) {
+                return "<option value='" + am4FleetEsc(g.key) + "'" + (g.key === want ? ' selected' : '') + '>' +
+                    am4FleetEsc(g.model) + ' (' + g.rows.length + ')</option>';
+            }).join('')
+            : "<option value=''>no aircraft found</option>";
+        am4Sell.key = sel.value;
+        am4SellRenderInfo();
+        if (AM4_CONFIG.sellAutoContinue) am4SellAutoArm();
+    }).catch(function (e) {
+        sel.innerHTML = "<option value=''>could not read fleet</option>";
+        am4SellMsg('could not read the fleet: ' + e, '#ef4444');
+    });
+}
+
+// Every game URL found in onclick / href attributes, with the caption of the element.
+function am4SellCandidates(html) {
+    var box = document.createElement('div');
+    box.innerHTML = html || '';
+    var out = [], seen = {};
+    box.querySelectorAll('[onclick], a[href]').forEach(function (el) {
+        var text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        var raw = (el.getAttribute('onclick') || '') + ' ' + (el.getAttribute('href') || '');
+        var re = /([A-Za-z0-9_\/]+\.php\?[^'"\s<>]+)/g, m;
+        while ((m = re.exec(raw)) !== null) {
+            var url = m[1].replace(/&amp;/g, '&');
+            if (seen[url]) continue;
+            seen[url] = 1;
+            out.push({ url: url, text: text, raw: raw.trim() });
+        }
+    });
+    return out;
+}
+
+function am4SellUrlNamesId(url, pid) {
+    return new RegExp('(^|\\D)' + pid + '(\\D|$)').test(String(url || ''));
+}
+
+// Sell URLs that are not in an onclick/href: inline scripts, data-* attributes, form actions.
+function am4SellRawUrls(html, pid) {
+    var out = [], seen = {};
+    var re = /([A-Za-z0-9_\/]*sell[A-Za-z0-9_\/]*\.php(?:\?[^'"\s<>]*)?|[A-Za-z0-9_\/]+\.php\?[^'"\s<>]*sell[^'"\s<>]*)/gi, m;
+    while ((m = re.exec(html || '')) !== null) {
+        var url = m[1].replace(/&amp;/g, '&');
+        if (url.indexOf('?') === -1) url += '?id=' + pid;
+        if (seen[url] || !am4SellUrlNamesId(url, pid)) continue;
+        seen[url] = 1;
+        out.push({ url: url, text: 'raw', raw: url });
+    }
+    return out;
+}
+
+// What the page says around the word "sell", so the real control can be identified.
+function am4SellContext(html) {
+    var src = String(html || '');
+    var bits = [], re = /sell/gi, m;
+    while ((m = re.exec(src)) !== null && bits.length < 4) {
+        bits.push(src.slice(Math.max(0, m.index - 140), m.index + 140).replace(/\s+/g, ' '));
+        re.lastIndex = m.index + 140;
+    }
+    return bits.length
+        ? ('around "sell": ' + bits.join(' ¦ '))
+        : ('the word "sell" is not on the page (' + src.length + ' chars) · controls: ' + am4SellDescribe(html));
+}
+
+function am4SellSaid(html) {
+    var box = document.createElement('div');
+    box.innerHTML = html || '';
+    return (box.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+}
+
+function am4SellDescribe(html) {
+    return am4SellCandidates(html).slice(0, 8).map(function (c) {
+        return (c.text ? ('"' + c.text.slice(0, 24) + '" ') : '') + c.url.slice(0, 80);
+    }).join(' | ');
+}
+
+function am4SellStillOwned(planeId, typeId) {
+    return fetch('fleet.php?type=' + encodeURIComponent(typeId), { credentials: 'include' })
+        .then(function (r) { return r.text(); })
+        .then(function (html) {
+            return am4FleetParseA380Rows(html || '', null).some(function (r) { return String(r.planeId) === String(planeId); });
+        });
+}
+
+function am4SellFindButton(html, pid) {
+    var cands = am4SellCandidates(html).filter(function (c) {
+        return am4SellUrlNamesId(c.url, pid) &&
+            (/sell/i.test(c.url) || (c.text.length <= 40 && /\bsell\b/i.test(c.text)));
+    }).sort(function (a, b) { return (/sell/i.test(b.url) ? 1 : 0) - (/sell/i.test(a.url) ? 1 : 0); });
+    if (!cands.length) cands = am4SellRawUrls(html, pid);
+    return cands[0] || null;
+}
+
+function am4SellReadDetails(pid) {
+    return am4RteGameGet('fleet_details.php?id=' + encodeURIComponent(pid)).then(function (res) {
+        var html = (res && res.body) || '';
+        var lm = html.match(/>\s*([A-Za-z]+)\s+in\s*<span[^>]*id=['"]timer['"]/i);
+        var gm = html.match(/fleet_ground\.php\?id=(\d+)/);
+        return {
+            html: html,
+            btn: am4SellFindButton(html, pid),
+            routeId: gm ? gm[1] : null,
+            inFlight: !!(lm && /arrives/i.test(lm[1]))
+        };
+    });
+}
+
+// After a ground request the details page can take a few seconds to offer Sell.
+function am4SellWaitForButton(pid) {
+    var delays = [1500, 2500, 4000, 6000];
+    function attempt(k) {
+        return am4FleetDelay(delays[k]).then(function () { return am4SellReadDetails(pid); }).then(function (d) {
+            if (d.btn || k + 1 >= delays.length) return d;
+            return attempt(k + 1);
+        });
+    }
+    return attempt(0);
+}
+
+function am4SellSubmit(pid, row, first, trail) {
+    trail.push(first.url);
+    return am4RteGameGet(first.url).then(function (r2) {
+        var html2 = (r2 && r2.body) || '';
+        // The first click usually shows the price and a confirm button. It must name the
+        // same aircraft id, so a response listing other aircraft can never sell one of them.
+        var confirmBtn = am4SellCandidates(html2).concat(am4SellRawUrls(html2, pid)).filter(function (c) {
+            return c.url !== first.url && am4SellUrlNamesId(c.url, pid) &&
+                (/sell/i.test(c.url) || (c.text.length <= 40 && /^(sell|confirm|yes)\b/i.test(c.text)));
+        })[0];
+        if (!confirmBtn) return { said: am4SellSaid(html2), html: html2 };
+        trail.push(confirmBtn.url);
+        return am4RteGameGet(confirmBtn.url).then(function (r3) {
+            var html3 = (r3 && r3.body) || '';
+            return { said: am4SellSaid(html3) || am4SellSaid(html2), html: html3 || html2 };
+        });
+    }).then(function (out) {
+        return am4SellStillOwned(pid, row.typeId).then(function (still) {
+            return {
+                ok: !still,
+                why: still ? 'the game still lists it after the sell request' : '',
+                said: out.said,
+                seen: still ? am4SellContext(out.html) : '',
+                trail: trail
+            };
+        });
+    });
+}
+
+// The game only offers Sell for an aircraft that is on the ground and off its route. A routed
+// aircraft sitting at an airport is grounded first; if Sell still does not appear it is
+// un-grounded again so it does not sit idle.
+function am4SellOne(row) {
+    var pid = String(row.planeId);
+    var trail = [];
+    return am4SellReadDetails(pid).then(function (d) {
+        if (d.btn) return am4SellSubmit(pid, row, d.btn, trail);
+        if (d.inFlight) {
+            return { ok: false, skip: true, why: 'in the air — Sell is only offered once it has landed', trail: trail };
+        }
+        if (!d.routeId) {
+            return { ok: false, why: 'no Sell button on its details page', seen: am4SellContext(d.html), trail: trail };
+        }
+        return am4RbFetchFleetRow(pid, row.typeId).then(function (live) {
+            if (live && /Grounded/i.test(live.status || '')) {
+                return { ok: false, why: 'already grounded but the game shows no Sell button', seen: am4SellContext(d.html), trail: trail };
+            }
+            trail.push('fleet_ground.php?id=' + d.routeId);
+            return am4FleetGround(d.routeId).then(function () { return am4SellWaitForButton(pid); }).then(function (w) {
+                if (w.btn) return am4SellSubmit(pid, row, w.btn, trail);
+                return am4RbFetchFleetRow(pid, row.typeId).then(function (after) {
+                    if (!(after && /Grounded/i.test(after.status || ''))) {
+                        return { ok: false, why: 'the ground request did not take and no Sell button appeared', seen: am4SellContext(w.html), trail: trail };
+                    }
+                    trail.push('fleet_ground.php?id=' + d.routeId + ' (un-ground)');
+                    return am4FleetGround(d.routeId).then(function () {
+                        return { ok: false, why: 'grounding it did not bring up a Sell button — un-grounded it again', seen: am4SellContext(w.html), trail: trail };
+                    });
+                });
+            });
+        });
+    });
+}
+
+
+var am4SellAutoTimer = null;
+function am4SellAutoDisarm() {
+    if (am4SellAutoTimer) { clearInterval(am4SellAutoTimer); am4SellAutoTimer = null; }
+}
+function am4SellAutoArm() {
+    am4SellAutoDisarm();
+    if (!AM4_CONFIG.sellAutoContinue) return;
+    am4SellAutoTimer = setInterval(function () {
+        try {
+            if (am4Sell.running || !AM4_CONFIG.sellAutoContinue) return;
+            var g = am4SellCurrentGroup();
+            var targets = am4SellTargets(g);
+            if (!g || !targets.length) return;
+            am4SellStart(0, true);
+        } catch (eA) { am4Diag('sell', 'auto: ' + eA); }
+    }, 5 * 60 * 1000);
+}
+
+function am4SellStart(limit, silent) {
+    if (am4Sell.running) return;
+    var g = am4SellCurrentGroup();
+    var targets = am4SellTargets(g).slice().sort(function (a, b) {
+        return (AM4_FLEET_AT_BASE_RE.test(b.status || '') ? 1 : 0) - (AM4_FLEET_AT_BASE_RE.test(a.status || '') ? 1 : 0);
+    });
+    if (!g || !targets.length) {
+        if (!silent) am4SellMsg('nothing to sell for this type', '#f59e0b');
+        return;
+    }
+    var n = limit ? Math.min(limit, targets.length) : targets.length;
+    if (!silent) {
+        if (limit === 1) {
+            if (!window.confirm('Sell ONE ' + g.model + ' as a test (the first one that is on the ground)?\n\nThis cannot be undone.')) return;
+        } else {
+            var ans = window.prompt('Sell ALL ' + n + ' ' + g.model + '?\n\nAircraft in the air are skipped. This cannot be undone. Type SELL to confirm.', '');
+            if (String(ans || '').trim().toUpperCase() !== 'SELL') { am4SellMsg('cancelled', '#94a3b8'); return; }
+        }
+    } else if (!AM4_CONFIG.sellAutoContinue) {
+        return;
+    }
+    am4Sell.stop = false;
+    am4SellSetRunning(true);
+    am4LogAction('sell', '💸 Selling ' + n + ' × ' + g.model + (limit === 1 ? ' (test)' : ''));
+    var sold = 0, failed = 0, skipped = 0, i = 0, stopWhy = '';
+    function finish() {
+        am4SellSetRunning(false);
+        var summary = 'Sold ' + sold + ' of ' + n + ' ' + g.model + (failed ? (' · ' + failed + ' failed') : '') +
+            (skipped ? (' · ' + skipped + ' in the air (run again later)') : '') +
+            (stopWhy ? (' · ' + stopWhy) : '');
+        am4SellMsg(summary, failed ? '#f59e0b' : '#10b981');
+        am4LogAction('sell', '💸 ' + summary);
+        try { am4FleetBustFleetCaches(); } catch (eB) { /* ignore */ }
+        am4SellRender(true);
+        try { am4FleetRenderState(); } catch (eS) { /* ignore */ }
+    }
+    function next() {
+        if (am4Sell.stop) { if (!stopWhy) stopWhy = 'stopped'; finish(); return; }
+        if (sold + failed >= n || i >= targets.length) { finish(); return; }
+        var row = targets[i++];
+        var name = row.reg || ('#' + row.planeId);
+        am4SellMsg('selling ' + (sold + failed + 1) + '/' + n + ': ' + name + '…', '#38bdf8');
+        am4SellOne(row).then(function (r) {
+            if (r.ok) {
+                sold++;
+                var cashBit = '';
+                try {
+                    var cm = String(r.said || '').match(/headerAccount['"]?\s*,\s*([0-9.]+)/i);
+                    if (cm) cashBit = ' · cash now $' + Number(cm[1]).toLocaleString();
+                } catch (eC) { /* ignore */ }
+                am4LogAction('sell', '💸 Sold ' + g.model + ' ' + name + cashBit + (r.said && !cashBit ? (' — game: ' + r.said) : ''));
+            } else if (r.skip) {
+                skipped++;
+            } else {
+                failed++;
+                am4LogAction('sell', '✖ Could not sell ' + g.model + ' ' + name + ': ' + r.why +
+                    (r.trail && r.trail.length ? (' · sent ' + r.trail.join(' → ')) : '') +
+                    (r.said ? (' · game: ' + r.said) : '') +
+                    (r.seen ? (' · page: ' + r.seen) : ''));
+                if (sold === 0 && failed >= (limit === 1 ? 1 : 2)) {
+                    am4Sell.stop = true;
+                    stopWhy = 'stopped: the first attempts did not sell — see the log';
+                }
+            }
+        }).catch(function (e) {
+            failed++;
+            am4LogAction('sell', '✖ Sell request for ' + name + ' failed: ' + e);
+        }).then(function () { setTimeout(next, AM4_SELL_GAP_MS); });
+    }
+    next();
+}
+
+
+// ---- Replace a type (sell → switch Buy) -------------------------------------
+var am4Replace = { running: false };
+function am4ReplaceBuildPanel() {
+    var host = document.getElementById('am4FleetSellHost');
+    if (!host || document.getElementById('am4ReplaceBox')) return;
+    var box = document.createElement('div');
+    box.id = 'am4ReplaceBox';
+    box.style.cssText = 'margin-top:12px; border-top:1px dashed #334155; padding-top:8px;';
+    box.innerHTML =
+        "<div class='am4-fleet-sec' style='color:#f59e0b; font-size:11px; font-weight:bold; letter-spacing:0.5px;'>REPLACE TYPE</div>" +
+        "<div style='font-size:10px; color:#94a3b8; margin:5px 0; line-height:1.4;'>Sells every aircraft of the <b>from</b> type that is sellable now (same as Sell all), then switches Buy to the <b>to</b> type. Routing still uses Auto-Build / Prep &amp; create.</div>" +
+        "<div class='am4-exp-row' style='display:flex; justify-content:space-between; align-items:center; gap:8px; margin:5px 0;'><label style='color:#94a3b8;'>From</label><select id='am4ReplaceFrom' style='max-width:220px; background:#1e293b; border:1px solid #475569; color:#e2e8f0; border-radius:4px; padding:2px 5px; font-family:monospace; font-size:12px;'></select></div>" +
+        "<div class='am4-exp-row' style='display:flex; justify-content:space-between; align-items:center; gap:8px; margin:5px 0;'><label style='color:#94a3b8;'>To</label><select id='am4ReplaceTo' style='max-width:220px; background:#1e293b; border:1px solid #475569; color:#e2e8f0; border-radius:4px; padding:2px 5px; font-family:monospace; font-size:12px;'></select></div>" +
+        "<div class='am4-exp-btnrow' style='display:flex; gap:8px; margin-top:6px; align-items:center; flex-wrap:wrap;'>" +
+        "<button id='am4ReplaceGo' style='cursor:pointer; border:none; border-radius:5px; padding:6px 12px; font-family:monospace; font-size:12px; font-weight:bold; background:#7f1d1d; color:#fecaca;'>Sell from-type, then switch Buy</button>" +
+        "<span id='am4ReplaceMsg' style='font-size:10px; color:#38bdf8; word-break:break-word; flex-grow:1;'></span></div>" +
+        "<div style='font-size:9px; color:#64748b; margin-top:6px;'>Auto-Repair uses each plane's Maintenance → Plan Repair button and skips aircraft in an active rebuild.</div>";
+    host.appendChild(box);
+    var groups = am4SellGroups(am4Sell.rows || []);
+    var opts = groups.map(function (g) {
+        return "<option value='" + am4FleetEsc(g.key) + "'>" + am4FleetEsc(g.model) + " (" + g.rows.length + ")</option>";
+    }).join('');
+    var from = document.getElementById('am4ReplaceFrom');
+    var to = document.getElementById('am4ReplaceTo');
+    if (from) from.innerHTML = opts || "<option value=''>none</option>";
+    if (to) {
+        if (typeof am4AircraftFillSelect === 'function') am4AircraftFillSelect(to, am4AircraftTypeId());
+        else to.innerHTML = opts;
+    }
+    document.getElementById('am4ReplaceGo').addEventListener('click', function () {
+        if (am4Replace.running || am4Sell.running) return;
+        if (!from || !from.value) return;
+        var ans = window.prompt('Sell ALL sellable aircraft of the FROM type, then switch Buy to the TO type?\nType REPLACE to confirm.', '');
+        if (String(ans || '').trim().toUpperCase() !== 'REPLACE') return;
+        am4Sell.key = from.value;
+        var sellSel = document.getElementById('am4SellType');
+        if (sellSel) { sellSel.value = from.value; }
+        am4SellRenderInfo();
+        am4Replace.running = true;
+        var msg = document.getElementById('am4ReplaceMsg');
+        if (msg) msg.innerText = 'selling from-type…';
+        var n = am4SellTargets(am4SellCurrentGroup()).length;
+        am4SellStart(0, true);
+        var watch = setInterval(function () {
+            if (am4Sell.running) return;
+            clearInterval(watch);
+            am4Replace.running = false;
+            if (to && to.value && typeof am4AircraftSelectType === 'function') {
+                am4AircraftSelectType(to.value, function () {
+                    am4FleetReloadOrderAndLists();
+                    if (msg) msg.innerText = 'sold what was available — Buy is now the TO type. Order next.';
+                    am4LogAction('ops', '🔁 Replace: switched Buy to type ' + to.value + ' after selling up to ' + n);
+                });
+            } else if (msg) {
+                msg.innerText = 'sell finished — pick the TO type in Buy manually';
+            }
+        }, 1000);
+    });
 }
 
 function am4FleetUpdateCost() {
@@ -11681,6 +12688,10 @@ function am4FleetOnBuyClick(autoCargo) {
 // - The panel does NOT enforce range; B5 refuses a destination beyond the plane's range.
 //================================================================================
 var AM4_FLEET_ROUTE_CI_DEFAULT = 200;
+function am4FleetRouteCiDefault() {
+    var n = parseInt(AM4_CONFIG && AM4_CONFIG.routeCostIndex, 10);
+    return (isFinite(n) && n >= 0 && n <= 200) ? n : AM4_FLEET_ROUTE_CI_DEFAULT;
+}
 var am4FleetParkedCache = []; // last-read at-base list (Parked or Grounded, any model)
 var am4FleetRouteCheck = null; // last validated route {planeId, destId, ...}
 
@@ -13872,6 +14883,49 @@ function am4RteSignedUrl(url) {
 // fleet_details.php returned 0 chars in live Research, so session never bound and
 // mode=res kept hiding. dataType is`text` so the response is never .html()'d into
 // #popup / #flightInfo (those injects either replace Research or throw).
+
+// ---- Diagnostics + timed requests -------------------------------------------
+var AM4_DIAG_KEY = 'am4DiagLog';
+var AM4_DIAG_MAX = 120;
+var am4DiagLog = [];
+try { am4DiagLog = JSON.parse(localStorage.getItem(AM4_DIAG_KEY) || '[]') || []; } catch (eDiag) { am4DiagLog = []; }
+
+function am4Diag(mod, text) {
+    try {
+        var row = { at: Date.now(), mod: String(mod || 'diag'), text: String(text || '') };
+        am4DiagLog.push(row);
+        if (am4DiagLog.length > AM4_DIAG_MAX) am4DiagLog = am4DiagLog.slice(-AM4_DIAG_MAX);
+        try { localStorage.setItem(AM4_DIAG_KEY, JSON.stringify(am4DiagLog)); } catch (e2) { /* storage full */ }
+        if (typeof am4NativeConsoleWarn === 'function') {
+            am4NativeConsoleWarn('[AM4 Diag] ' + row.mod + ': ' + row.text);
+        }
+    } catch (e) { /* never throw */ }
+}
+
+function am4FetchTimed(url, opts, timeoutMs) {
+    timeoutMs = timeoutMs || 25000;
+    opts = opts || {};
+    var ctrl = null;
+    var timer = null;
+    try { if (typeof AbortController === 'function') ctrl = new AbortController(); } catch (eA) { ctrl = null; }
+    if (ctrl) opts.signal = ctrl.signal;
+    var p = fetch(url, opts).then(function (r) {
+        if (timer) clearTimeout(timer);
+        return r;
+    });
+    var t = new Promise(function (_res, rej) {
+        timer = setTimeout(function () {
+            try { if (ctrl) ctrl.abort(); } catch (eAb) { /* ignore */ }
+            rej(new Error('request timed out after ' + timeoutMs + 'ms'));
+        }, timeoutMs);
+    });
+    return Promise.race([p, t]).catch(function (e) {
+        if (timer) clearTimeout(timer);
+        am4Diag('net', String(url).split('?')[0] + ' — ' + e);
+        throw e;
+    });
+}
+
 function am4RteGameGet(url) {
     var raw = String(url || '');
     var path = raw.split('?')[0];
@@ -13890,13 +14944,19 @@ function am4RteGameGet(url) {
                 data: query,
                 cache: false,
                 dataType: 'text',
+                timeout: 25000,
                 success: function (response, _st, xhr) {
                     resolve({
                         status: (xhr && xhr.status) ? xhr.status : 200,
                         body: response == null ?'' : String(response)
                     });
                 },
-                error: function (xhr) {
+                error: function (xhr, status) {
+                    if (status === 'timeout') {
+                        am4Diag('net', path + ' — jQuery timeout');
+                        resolve({ status: 0, body: '', timedOut: true });
+                        return;
+                    }
                     resolve({
                         status: (xhr && xhr.status) || 0,
                         body: (xhr && xhr.responseText) ? String(xhr.responseText) : ''
@@ -13905,15 +14965,17 @@ function am4RteGameGet(url) {
             });
             return;
         }
-        fetch(path + (query ?'?' + query : ''), {
+        am4FetchTimed(path + (query ?'?' + query : ''), {
             credentials: 'include',
             cache: 'no-store',
             headers: {'X-Requested-With' : 'XMLHttpRequest'}
-        }).then(function (r) {
+        }, 25000).then(function (r) {
             return r.text().then(function (body) {
                 resolve({ status: r.status, body: body || ''});
             });
-        }).catch(reject);
+        }).catch(function (e) {
+            resolve({ status: 0, body: '', timedOut: true, error: String(e) });
+        });
     });
 }
 
@@ -15818,7 +16880,7 @@ function am4FleetOnReconfigureForRoute() {
         am4FleetSetRouteMsg('Applying seat reconfiguration…','#38bdf8');
         var url = am4FleetBuildModifyUrl(p.planeId, seats.y, seats.j, seats.f,
             !!info.mod1on, !!info.mod2on, !!info.mod3on, false);
-        return fetch(url, { credentials: 'include' }).then(function (r) { return r.text(); }).then(function (body) {
+        return am4RteGameGet(url).then(function (res) { return (res && res.body) || ''; }).then(function (body) {
             if (/too low|not enough|insufficient|denied|invalid|failed/i.test(body || '')) {
                 am4FleetSetRouteMsg('The game refused the seat change.','#ef4444');
                 return;
@@ -15929,7 +16991,7 @@ function am4FleetOnCreateClick(opts) {
     }
     if (!reg) { am4FleetSetRouteMsg('Route name (reg) is required.','#ef4444'); return; }
     var ci = parseInt((document.getElementById('am4RteCi') || {}).value, 10);
-    if (!isFinite(ci) || ci < 0 || ci > 200) ci = AM4_FLEET_ROUTE_CI_DEFAULT;
+    if (!isFinite(ci) || ci < 0 || ci > 200) ci = am4FleetRouteCiDefault();
 
     if (typeof am4CanMutate === 'function' && !am4CanMutate()) { am4FleetSetRouteMsg('Blocked: another tab is the acting tab.','#ef4444'); return; }
     var isCargo = !!(chk.cargo || p.cargo);
@@ -16271,7 +17333,7 @@ function am4FleetOnPrepCreateClick() {
         var fix = am4FleetRouteSeatFix;
         var needSeats = !!(fix && String(fix.planeId) === String(p.planeId) && !fix.cargo);
         var ci = parseInt((document.getElementById('am4RteCi') || {}).value, 10);
-        if (!isFinite(ci) || ci < 0 || ci > 200) ci = AM4_FLEET_ROUTE_CI_DEFAULT;
+        if (!isFinite(ci) || ci < 0 || ci > 200) ci = am4FleetRouteCiDefault();
         var reg = String((document.getElementById('am4RteReg') || {}).value || '').trim();
         if (chk) {
             var wantReg = am4FleetRouteNameForDest(chk.destIcao || air.icao || '', chk.acOnRoute || 0);
@@ -16466,7 +17528,7 @@ function am4FleetOnPrepCreateClick() {
             am4FleetSetRouteMsg('Prep: applying seat modify…','#38bdf8');
             var url = am4FleetBuildModifyUrl(p.planeId, seats.y, seats.j, charter ? 0 : seats.f,
                 !!info.mod1on, !!info.mod2on, !!info.mod3on, false);
-            return fetch(url, { credentials: 'include' }).then(function (r) { return r.text(); }).then(function (body) {
+            return am4RteGameGet(url).then(function (res) { return (res && res.body) || ''; }).then(function (body) {
                 if (/too low|not enough|insufficient|denied|invalid|failed/i.test(body || '')) {
                     am4FleetSetRouteMsg('Prep: game refused the seat change.','#ef4444');
                     return;
@@ -16519,6 +17581,15 @@ function am4SuiteResearchBusy() {
     } catch (e) { return false; }
 }
 
+// WAIT_RESEARCH only means the details card is open and the Research tab has not
+// been clicked. Upgrade reads are background GETs and must not sit paused forever.
+function am4SuiteResearchBlockingModify() {
+    try {
+        if (!am4SuiteResearchBusy()) return false;
+        return am4Rte.state !== 'WAIT_RESEARCH';
+    } catch (e) { return false; }
+}
+
 function am4FleetParseModifyInfo(html) {
     html = String(html || '');
     var box = document.createElement('div');
@@ -16560,6 +17631,7 @@ function am4FleetParseModifyInfo(html) {
     var modOn = function (n) {
         var v = jsNum(['mod' + n]);
         if (v === 1) return true;
+        var costV = jsNum(['mod' + n + 'cost']);
         var el = box.querySelector('#mod' + n + ', #acMod' + n + ', input[name="mod' + n + '"]');
         if (el) {
             var outer = String(el.outerHTML || '');
@@ -16569,6 +17641,8 @@ function am4FleetParseModifyInfo(html) {
             if (/already|installed|applied|owned|done/i.test(lab)) return true;
             // Installed upgrades are often checked+disabled; disabled alone ≠ installed.
             if ((el.disabled || /\bdisabled\b/i.test(outer)) && /\bchecked\b/i.test(outer)) return true;
+            // Some builds show installed upgrades as disabled with $0 left to pay.
+            if ((el.disabled || /\bdisabled\b/i.test(outer)) && costV === 0) return true;
         }
         var idx = html.search(new RegExp('(?:id|name)=["\']?(?:ac)?mod' + n + '\\b|mod' + n + 'cost','i'));
         if (idx < 0) idx = html.search(new RegExp('mod' + n + '\\b','i'));
@@ -16576,6 +17650,8 @@ function am4FleetParseModifyInfo(html) {
             var blob = html.slice(Math.max(0, idx - 80), idx + 360);
             if (/(already|installed|applied|owned)/i.test(blob)) return true;
             if (/glyphicons-ok|text-success|fa-check|✔|✓/i.test(blob) && /mod/i.test(blob)) return true;
+            // Cost var present and 0 → already purchased.
+            if (costV === 0 && /mod\d\s*=\s*1|checked|disabled/i.test(blob)) return true;
         }
         return false;
     };
@@ -16732,7 +17808,7 @@ function am4FleetParseModifyInfo(html) {
         curE == null && curB == null && !hasEEl && !hasBEl) {
         cargo = true;
     }
-    if (modTypePax || ((hasEEl || hasBEl || hasFEl) && !modTypeCargo && !hasCargoSlider && !hasCargoFields)) {
+    if (modTypePax || ((hasEEl || hasBEl || hasFEl) && !modTypeCargo && !hasCargoSlider && !hasCargoFields && !largeHeavyLabels)) {
         cargo = false;
     }
     // Seat numbers or a real modify checkbox — not a bare"eSeat" string from the
@@ -16996,7 +18072,7 @@ function am4FleetModScanStart(ids) {
             am4FleetModScanAbort = true;
             return;
         }
-        if (am4SuiteResearchBusy()) {
+        if (am4SuiteResearchBlockingModify()) {
             am4FleetModScanStatus('Upgrade scan paused — Research is using an aircraft.');
             am4FleetModScanTimer = setTimeout(function () {
                 am4FleetModScanTimer = null;
@@ -17048,7 +18124,7 @@ function am4FleetFetchModifyInfo(planeId, fromScan) {
             return Promise.resolve(am4FleetNormalizeModifyInfo(cached, planeHint));
         }
     }
-    if (am4SuiteResearchBusy()) {
+    if (am4SuiteResearchBlockingModify()) {
         return Promise.resolve(cached || { looksValid: false, paused: true });
     }
     return am4RteGameGet('maint_plan_do.php?type=modify&id=' + encodeURIComponent(planeId))
@@ -17694,7 +18770,7 @@ function am4FleetOnModPlaneSelect() {
     if (apply) { apply.disabled = true; apply.style.opacity = '0.5'; }
     am4FleetModCache = null;
     if (!p) return;
-    if (am4SuiteResearchBusy()) {
+    if (am4SuiteResearchBlockingModify()) {
         am4FleetSetModMsg('Research is running — upgrade read paused so the route stays on that aircraft.','#f59e0b');
         setTimeout(function () {
             var again = am4FleetSelectedModPlane();
@@ -17703,6 +18779,13 @@ function am4FleetOnModPlaneSelect() {
         return;
     }
     am4FleetSetModMsg('Reading this aircraft\'s current seats and upgrades…','#38bdf8');
+    if (am4FleetRowLooksCargo(p) ||
+        (typeof am4AircraftLooksFreighter === 'function' && am4AircraftLooksFreighter(p.model || p.name))) {
+        var cargoLabel = document.getElementById('am4ModSeatLabel');
+        if (cargoLabel) cargoLabel.innerText = 'Large % / Heavy %';
+        var cargoF = document.getElementById('am4ModF');
+        if (cargoF) { cargoF.style.display = 'none'; cargoF.value = '0'; }
+    }
     ['am4ModE','am4ModB','am4ModF' ].forEach(function (id) { var el = document.getElementById(id); if (el) el.value = ''; });
     delete am4FleetModInfoCache[p.planeId];
     am4FleetFetchModifyInfo(p.planeId).then(function (info) {
@@ -17714,14 +18797,7 @@ function am4FleetOnModPlaneSelect() {
             }, 1200);
             return;
         }
-        if (info && (info.reason === 'away' || info.reason === 'pending')) {
-            am4FleetSetModMsg('This plane is not at base / has pending maintenance — the game will refuse a modify.','#ef4444');
-            // Keep Apply clickable so the user gets the same message on click (disabled buttons feel dead).
-            var applyAway = document.getElementById('am4ModApply');
-            if (applyAway) { applyAway.disabled = false; applyAway.style.opacity = '1'; }
-            am4FleetModCache = info;
-            return;
-        }
+        var blockedReason = info && (info.reason === 'away' || info.reason === 'pending');
         if (!info) info = { looksValid: false, cargo: false, reason: 'unreadable'};
         info = am4FleetNormalizeModifyInfo(info, p);
         // Pax/charter with Y+J must not fall into the freighter L/H UI (stale cargo flags).
@@ -17865,10 +18941,12 @@ function am4FleetOnModPlaneSelect() {
         if (!info.mod2on) miss.push('Speed');
         if (!info.mod3on) miss.push('Fuel');
         am4FleetSetModMsg(
-            (info.looksValid ?'' : 'Upgrade list was unread — seats taken from the fleet table. Tick the missing upgrades and Apply. ') +
-            (have.length ? ('Already on this plane: ' + have.join(', ') + '. ') : 'No upgrades installed yet. ') +
-            (miss.length ? ('Still missing: ' + miss.join(', ') + '.') : 'All three upgrades are installed.'),
-            info.looksValid ? (have.length === 3 ?'#10b981' : '#94a3b8') : '#f59e0b'
+            blockedReason
+                ? 'This plane is not at base / has pending maintenance — the game will refuse a modify. Large/Heavy above is the current load.'
+                : ((info.looksValid ?'' : 'Upgrade list was unread — seats taken from the fleet table. Tick the missing upgrades and Apply. ') +
+                    (have.length ? ('Already on this plane: ' + have.join(', ') + '. ') : 'No upgrades installed yet. ') +
+                    (miss.length ? ('Still missing: ' + miss.join(', ') + '.') : 'All three upgrades are installed.')),
+            blockedReason ? '#ef4444' : (info.looksValid ? (have.length === 3 ?'#10b981' : '#94a3b8') : '#f59e0b')
         );
     }).catch(function (e) {
         // Allow Apply with freighter fallbacks — a dead disabled button looks like "click does nothing".
@@ -19094,7 +20172,7 @@ function am4BuildAdvanceJob(job) {
             }
             var url = am4FleetBuildModifyUrl(job.planeId, e, b, f, true, true, true, false);
             console.log('[AM4 Bot Log] Build modifying ONCE: ' + url);
-            return fetch(url, { credentials: 'include'}).then(function (r) { return r.text(); }).then(function (body) {
+            return am4RteGameGet(url).then(function (res) { return (res && res.body) || ''; }).then(function (body) {
                 if (job.state === 'cancelled') return;
                 if (/too low|not enough|insufficient|denied|invalid|failed/i.test(body || '')) {
                     job.modifySubmitted = false;
@@ -19541,7 +20619,7 @@ var AM4_RB_CACHE_MAX_ENTRIES = 20;
 var AM4_RB_SEARCH_ROW_CAP = 50; // the game's per-request row limit (measured)
 // Rebuild scores with a lower fill bar than Explorer's default 99%. At high N (e.g. 8×/24h)
 // demand÷N is thin on a ~230-seat MC-21 — 99% fill rejects every route even when the band is fine.
-var AM4_RB_GOOD_FILL_PCT = 85;
+var AM4_RB_GOOD_FILL_PCT = 90;
 // Union of all strategy bands: nothing outside this can ever serve any strategy, so it is
 // pruned on write. (Strategy 4 floor .. A380 range.)
 var AM4_RB_ROW_MIN_KM = 8309;
@@ -20119,12 +21197,36 @@ function am4RbListAtBaseOrRouted() {
         .then(function (html) { return am4FleetParseA380Rows(html, null); });
 }
 
+// From=0 means every strategy denser than To (e.g. S5+S7+S12 → S4 in one Analyse).
+var AM4_RB_FROM_ALL_DENSER = 0;
+function am4RbIsFromAllDenser(fromN) {
+    return parseInt(fromN, 10) === AM4_RB_FROM_ALL_DENSER;
+}
+function am4RbPlaneMatchesFrom(p, fromN, toN) {
+    if (!p || !(p.strategy > 0)) return false;
+    toN = (toN != null) ? parseInt(toN, 10) : parseInt(am4RbSel.to, 10);
+    if (am4RbIsFromAllDenser(fromN)) return p.strategy > toN;
+    return p.strategy === parseInt(fromN, 10);
+}
+function am4RbDenserPlaneCount(counts, toN) {
+    toN = parseInt(toN, 10);
+    var n = 0;
+    if (!counts) return 0;
+    Object.keys(counts).forEach(function (k) {
+        if (!/^\d+$/.test(k)) return;
+        var s = parseInt(k, 10);
+        if (s > toN) n += counts[k] || 0;
+    });
+    return n;
+}
+
 // Hubs that have aircraft on the chosen FROM strategy, most first. Feeds the multi-hub picker.
 function am4RbHubsForStrategy(fromN, force) {
     return am4RbClassifyFleet(force).then(function (fa) {
         var byHub = {};
+        var toN = am4RbSel.to;
         fa.planes.forEach(function (p) {
-            if (p.strategy !== fromN) return;
+            if (!am4RbPlaneMatchesFrom(p, fromN, toN)) return;
             // An aircraft whose home hub could not be established is never offered for a
             // rebuild: its destinations would be searched from the wrong city.
             if (p.hubCertain === false) return;
@@ -20185,7 +21287,8 @@ function am4RbBuildScoreCfg(toN) {
         cargoSplit: am4AircraftCargoSplit(),
         typeId: am4AircraftTypeId(),
         minRwy: minRwy,
-        goodFillPct: Math.min(expCfg.goodFillPct, AM4_RB_GOOD_FILL_PCT)
+        // Same demand-fill bar as Explorer: at least 90%, or Explorer's setting if stricter.
+        goodFillPct: Math.max(AM4_RB_GOOD_FILL_PCT, Math.min(100, Number(expCfg.goodFillPct) || AM4_RB_GOOD_FILL_PCT))
     };
 }
 
@@ -20300,6 +21403,35 @@ function am4RbScoreDests(rows, hubId, toN, flownMap) {
 
 // Seats for the NEW route: caps = demand ÷ TO per class, then pack into capacity.
 // Scheduled needs Y+J+F > 0; charter needs Y+J > 0 (F stays 0).
+// Freighters have no Y/J/F seats: they are configured as Large % / Heavy % through the
+// game's cargo modify form, and routed with Large/Heavy prices.
+function am4RbJobIsCargo(job, info, row) {
+    if (job && job.cargo) return true;
+    if (info && info.cargo) return true;
+    if (row && (row.cargo || (typeof am4FleetRowLooksCargo === 'function' && am4FleetRowLooksCargo(row)))) return true;
+    if (job && job.model && typeof am4AircraftLooksFreighter === 'function' && am4AircraftLooksFreighter(job.model)) return true;
+    return !!(job && Number(job.typeId) === Number(am4AircraftTypeId()) &&
+        typeof am4AircraftIsCargo === 'function' && am4AircraftIsCargo());
+}
+
+// Large % / Heavy % for this route: each flight gets 1/N of the daily cargo demand,
+// packed with the same Explorer fill used to score the route.
+function am4RbTargetCargoPct(rc, job, info) {
+    var n = job.toStrategy || 3;
+    var dem = rc && rc.cargoDemand;
+    if (dem && ((dem.l || 0) + (dem.h || 0)) > 0) {
+        var expCfg = (typeof am4ExpLoadCfg === 'function') ? am4ExpLoadCfg() : {};
+        var plan = am4ExpFillCargo(Math.floor((dem.l || 0) / n), Math.floor((dem.h || 0) / n),
+            (rc && rc.distKm) || job.newDistKm || 0,
+            { cargoKg: (info && info.cargoCap) || am4AircraftCargoKg() || 0, cargoStrategy: expCfg.cargoStrategy });
+        if (plan && plan.conf && (plan.conf.pctL + plan.conf.pctH) > 0) {
+            return am4FleetCargoWantToPct(plan.conf.pctL, plan.conf.pctH);
+        }
+    }
+    if (job.cargoPct && (job.cargoPct.l + job.cargoPct.h) > 0) return job.cargoPct;
+    return am4FleetCargoCurrentPct(info);
+}
+
 function am4RbTargetSeats(demand, toN) {
     var n = toN || 3;
     var caps = {
@@ -20407,26 +21539,53 @@ function am4RbPair(planes, dests, hubId, hubIcao, toN) {
     return { pairs: pairs, unpaired: unpaired, reservedCount: Object.keys(reserved).length, poolCount: pool.length };
 }
 
-// A route/aircraft name that is not already in use. Aircraft registrations must be UNIQUE
-// (verified §9 - duplicate regs got a batch of auto-build orders refused), and a rebuild renames
-// the aircraft to its new destination, so the same derivation is applied here.
-function am4RbUniqueName(baseIcao, extraTaken) {
+// A route/aircraft name that is not already in use. Rebuild renames the plane to the new
+// destination ICAO; if that name is taken → ICAO-1, ICAO-2, ICAO-3… (same idea as Fleet/Build).
+// opts.excludeReg = this plane's current reg (it may keep the dest name if it already has it).
+// opts.skipJobId = queue job whose reserved newReg should not block itself on refresh.
+function am4RbUniqueName(baseIcao, extraTaken, opts) {
+    opts = opts || {};
+    var exclude = String(opts.excludeReg || '').toUpperCase();
+    var skipJobId = opts.skipJobId != null ? String(opts.skipJobId) : '';
     var used = {};
     try {
         var sd = window.statusData || {};
-        Object.keys(sd).forEach(function (k) { if (sd[k] && sd[k].reg != null) used[String(sd[k].reg).toUpperCase()] = true; });
+        Object.keys(sd).forEach(function (k) {
+            if (sd[k] && sd[k].reg != null) used[String(sd[k].reg).toUpperCase()] = true;
+        });
     } catch (e) { /* ignore */ }
     try {
-        (am4RbQueue || []).forEach(function (j) { if (j && j.newReg) used[String(j.newReg).toUpperCase()] = true; });
-    } catch (e) { /* ignore */ }
+        (am4RbQueue || []).forEach(function (j) {
+            if (!j || !j.newReg) return;
+            if (skipJobId && String(j.id) === skipJobId) return;
+            used[String(j.newReg).toUpperCase()] = true;
+        });
+    } catch (e2) { /* ignore */ }
     (extraTaken || []).forEach(function (n) { used[String(n).toUpperCase()] = true; });
-    var base = String(baseIcao || 'RB').toUpperCase();
-    if (!used[base]) return base;
-    for (var i = 2; i < 100; i++) {
-        var cand = base + '-' + i;
-        if (!used[cand]) return cand;
+    if (exclude) delete used[exclude];
+    var base = String(baseIcao || 'RB').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!base) base = 'RB';
+    if (base.length > 8) base = base.slice(0, 8);
+    function fit(name) {
+        name = String(name || '');
+        return name.length > 10 ? name.slice(0, 10) : name;
     }
-    return base + '-' + Date.now().toString(36).slice(-3).toUpperCase();
+    if (!used[base]) return fit(base);
+    for (var i = 1; i < 100; i++) {
+        var suffix = '-' + i;
+        var slim = base;
+        if ((slim + suffix).length > 10) slim = base.slice(0, Math.max(1, 10 - suffix.length));
+        var cand = slim + suffix;
+        if (!used[cand.toUpperCase()]) return fit(cand);
+    }
+    return fit(base + '-' + Date.now().toString(36).slice(-3).toUpperCase());
+}
+// Fresh name at route-create time (dest ICAO, or -1/-2/-3… if taken).
+function am4RbPickRouteReg(job) {
+    return am4RbUniqueName((job && job.newDestIcao) || '', null, {
+        excludeReg: job && job.reg,
+        skipJobId: job && job.id
+    });
 }
 
 //================================================================================
@@ -20573,12 +21732,15 @@ function am4RbJobTypeId(job) {
 }
 function am4RbFetchFleetRow(aircraftId, typeId) {
     typeId = typeId || am4AircraftTypeId();
-    return fetch('fleet.php?type=' + typeId, { credentials: 'include'})
-        .then(function (r) { return r.text(); })
-        .then(function (html) {
-            var rows = am4FleetParseA380Rows(html, null);
-            return rows.filter(function (x) { return x.planeId === String(aircraftId); })[0] || null;
-        });
+    var key = String(typeId);
+    var cached = am4RbSweepCache && am4RbSweepCache.byType && am4RbSweepCache.byType[key];
+    if (cached && (Date.now() - (am4RbSweepCache.at || 0)) < 8000) {
+        var hit = cached.filter(function (x) { return String(x.planeId) === String(aircraftId); })[0] || null;
+        if (hit) return Promise.resolve(hit);
+    }
+    return am4RbSweepRows(typeId, true).then(function (rows) {
+        return (rows || []).filter(function (x) { return String(x.planeId) === String(aircraftId); })[0] || null;
+    });
 }
 // A grounded aircraft reports status"Grounded" , not"Parked" , yet it IS at base and fully
 // modifiable + routable. The shared fleet helpers filter Parked / Parked|Routed and would
@@ -20622,6 +21784,17 @@ function am4RbConfirmGrounded(job, pollIdx) {
 // above look for - see the note on am4RbListAtBase's use in the routing step.
 function am4RbFleetRow(aircraftId, typeId) {
     return am4RbFetchFleetRow(aircraftId, typeId || am4AircraftTypeId());
+}
+// The job's own type page first (the suite's selected type may have changed since the job
+// was queued), then every owned type, so a missing row is never mistaken for a status.
+function am4RbJobFleetRow(job) {
+    return am4RbFetchFleetRow(job.aircraftId, am4RbJobTypeId(job)).then(function (row) {
+        if (row || typeof am4FleetListAllRows !== 'function') return row;
+        return am4FleetListAllRows(true).then(function (rows) {
+            var id = String(job.aircraftId);
+            return (rows || []).filter(function (x) { return String(x.planeId) === id; })[0] || null;
+        });
+    });
 }
 
 // ── L3: job bookkeeping ─────────────────────────────────────────────────────────
@@ -20678,6 +21851,7 @@ function am4RbTransient(job, message) {
         ' in ' + am4RbHuman(wait));
 }
 function am4RbFatal(job, message) {
+    try { am4Alert('Rebuild needs attention', (job && job.reg ? job.reg + ' — ' : '') + message, 'rb-fatal-' + (job && job.id)); } catch (eAl) { /* ignore */ }
     am4RbRecordError(job,'fatal', message);
     am4RbBreaker.consecutiveFatal++;
     if (job.grounded) {
@@ -20912,6 +22086,52 @@ function am4RbAdvance(job) {
                 });
             }
             return am4FleetFetchRouteConfig(job.aircraftId, job.newDestId).then(function (rc) {
+                if (am4RbJobIsCargo(job, info, null) || (rc && rc.looksCargo)) {
+                    job.cargo = true;
+                    var wantPct = am4RbTargetCargoPct(rc, job, info);
+                    if (!wantPct || (wantPct.l + wantPct.h) < 1) {
+                        am4RbTransient(job,'could not work out Large/Heavy for ' + job.newDestIcao + ' (no cargo demand read)');
+                        return;
+                    }
+                    job.cargoPct = wantPct;
+                    job.seats = null;
+                    var curPct = am4FleetCargoCurrentPct(info);
+                    var needLoad = !am4FleetCargoPctClose(curPct, wantPct);
+                    // Final desired state = keep what's on + install only what's missing.
+                    var want1C = true, want2C = true, want3C = true;
+                    var missingC = [];
+                    if (!info.mod1on) missingC.push('CO₂');
+                    if (!info.mod2on) missingC.push('Speed');
+                    if (!info.mod3on) missingC.push('Fuel');
+                    var needModsC = missingC.length > 0;
+                    if (!needLoad && !needModsC) {
+                        am4RbSetState(job,'routing','Large/Heavy and modifications are already correct - nothing to change',
+                            'creating the route to ' + job.newDestIcao);
+                        return;
+                    }
+                    var costC = am4FleetModifyCost(info, wantPct.l, wantPct.h, want1C, want2C, want3C).total;
+                    var gateC = am4BuildCanSpend(costC);
+                    if (gateC) { am4RbGate(job, gateC + ' (modification costs ~$' + Math.round(costC / 1e6) + 'M)'); return; }
+                    job.pending = { action: 'modify', at: Date.now(), cargoPct: wantPct, missingMods: missingC.slice() };
+                    am4RbSaveQueue();
+                    return am4FleetApplyCargoModifyViaGame(job.aircraftId, wantPct.l, wantPct.h, want1C, want2C, want3C).then(function (res) {
+                        job.pending = null;
+                        if (res && res.refused) {
+                            am4RbFatal(job,'the game refused the cargo modification' + (res.hint ? (': ' + res.hint) : ''));
+                            return;
+                        }
+                        job.configStartedAt = Date.now();
+                        var keepC = [];
+                        if (info.mod1on) keepC.push('CO₂');
+                        if (info.mod2on) keepC.push('Speed');
+                        if (info.mod3on) keepC.push('Fuel');
+                        am4RbSetState(job,'awaiting_config',
+                            'modification started: Large ' + wantPct.l + '% / Heavy ' + wantPct.h + '%' +
+                            (needModsC ? (' · installing ' + missingC.join('/')) : '') +
+                            (keepC.length ? (' · already have ' + keepC.join('/')) : ''),
+                            'the game\'s modification timer now runs — usually ~40 minutes');
+                    }).catch(function (e) { job.pending = null; am4RbTransient(job,'cargo modification request failed: ' + e); });
+                }
                 var expCfg = (typeof am4ExpLoadCfg === 'function') ? am4ExpLoadCfg() : {};
                 var topOrder = (typeof am4PaxFillTopOrder === 'function')
                     ? am4PaxFillTopOrder(expCfg)
@@ -20921,28 +22141,39 @@ function am4RbAdvance(job) {
                 seats = am4PaxSeatEnsureRoutable(seats.y, seats.j, seats.f, am4AircraftSeats(), topOrder);
                 job.seats = seats;
                 var needSeats = (info.curE !== seats.y || info.curB !== seats.j || info.curF !== seats.f);
-                var needMods = !info.mod1on || !info.mod2on || !info.mod3on;
+                // Final desired state keeps installed upgrades; only missing ones are new installs.
+                var want1 = true, want2 = true, want3 = true;
+                var missingMods = [];
+                if (!info.mod1on) missingMods.push('CO₂');
+                if (!info.mod2on) missingMods.push('Speed');
+                if (!info.mod3on) missingMods.push('Fuel');
+                var needMods = missingMods.length > 0;
                 if (!needSeats && !needMods) {
                     am4RbSetState(job,'routing','seats and modifications are already correct - nothing to change',
                         'creating the route to ' + job.newDestIcao);
                     return;
                 }
-                var cost = am4FleetModifyCost(info, seats.j, seats.f, true, true, true).total;
+                var cost = am4FleetModifyCost(info, seats.j, seats.f, want1, want2, want3).total;
                 var gate = am4BuildCanSpend(cost);
                 if (gate) { am4RbGate(job, gate + ' (modification costs ~$' + Math.round(cost / 1e6) + 'M)'); return; }
-                job.pending = { action: 'modify', at: Date.now(), seats: seats };
+                job.pending = { action: 'modify', at: Date.now(), seats: seats, missingMods: missingMods.slice() };
                 am4RbSaveQueue();
-                var url = am4FleetBuildModifyUrl(job.aircraftId, seats.y, seats.j, seats.f, true, true, true, info.cargo);
-                return fetch(url, { credentials: 'include'}).then(function (r) { return r.text(); }).then(function (body) {
+                var url = am4FleetBuildModifyUrl(job.aircraftId, seats.y, seats.j, seats.f, want1, want2, want3, info.cargo);
+                return am4RteGameGet(url).then(function (res) { return (res && res.body) || ''; }).then(function (body) {
                     job.pending = null;
                     if (/too\s+low|denied|invalid|error|failed/i.test(body || '')) {
                         am4RbFatal(job,'the game refused the modification');
                         return;
                     }
                     job.configStartedAt = Date.now();
+                    var keepMods = [];
+                    if (info.mod1on) keepMods.push('CO₂');
+                    if (info.mod2on) keepMods.push('Speed');
+                    if (info.mod3on) keepMods.push('Fuel');
                     am4RbSetState(job,'awaiting_config',
                         'modification started: seats → Y' + seats.y + '/J' + seats.j + '/F' + seats.f +
-                        (needMods ?' plus CO₂/Speed/Fuel' : ''),
+                        (needMods ? (' · installing ' + missingMods.join('/')) : ' · no new upgrades') +
+                        (keepMods.length ? (' · already have ' + keepMods.join('/')) : ''),
                         'the game\'s modification timer now runs — usually ~40 minutes');
                 }).catch(function (e) { job.pending = null; am4RbTransient(job,'modification request failed: ' + e); });
             });
@@ -20961,21 +22192,45 @@ function am4RbAdvance(job) {
     //"Parked") when it has really completed. So the status decides, and the panel is only
     // used afterwards to confirm the resulting configuration is the one that was asked for.
     case'awaiting_config' : {
-        return am4RbFleetRow(job.aircraftId).then(function (row) {
+        return am4RbJobFleetRow(job).then(function (row) {
             var since = Date.now() - (job.configStartedAt || job.updatedAt || Date.now());
-            if (!row || !/Parked|Grounded/i.test(row.status)) {
+            if (!row) {
                 am4RbSay(job, null,
-                    'the game\'s modification timer has been running for ' + am4RbHuman(since) +
-                    '; the aircraft shows as "' + ((row && row.status) || 'Maintenance') +
-                    '" until it finishes, and it cannot be routed before then',
+                    'could not find ' + job.reg + ' in the fleet list (modify sent ' + am4RbHuman(since) + ' ago)',
+                    'checking again in ' + am4RbHuman(AM4_RB_CONFIG_POLL_MS));
+                return;
+            }
+            // A running modification shows as "Maintenance". "Routed" means no timer is
+            // running: the modify was never booked, or the plane is back on its old route.
+            if (row && /Routed/i.test(row.status || '') && !/Maintenance/i.test(row.status || '') &&
+                since > 3 * 60 * 1000) {
+                job.grounded = false;
+                job.configStartedAt = 0;
+                am4RbSetState(job,'awaiting_base',
+                    'the game shows ' + job.reg + ' as "' + row.status + '", not in Maintenance — the modification is not running',
+                    'grounding it again at ' + (job.hubIcao || 'its hub') + ', then re-sending the seats + mods');
+                return;
+            }
+            if (!/Parked|Grounded/i.test(row.status)) {
+                var longWait = since > 2 * 3600 * 1000;
+                am4RbSay(job, null,
+                    'modify sent ' + am4RbHuman(since) + ' ago; the fleet list shows ' + job.reg + ' as "' +
+                    (row.status || '(blank)') + '"' +
+                    (longWait ? ' — longer than a modification usually takes. An A-check or repair booked by ' +
+                        'Auto-Check / Auto-Repair also shows as Maintenance; turn those off during a rebuild' : '') +
+                    '. It cannot be routed until it reads Grounded or Parked',
                     'checking again in ' + am4RbHuman(AM4_RB_CONFIG_POLL_MS));
                 return;
             }
             // The timer has cleared. Confirm the configuration really is what we ordered
             // before spending a route fee on it.
             return am4FleetFetchModifyInfo(job.aircraftId).then(function (info) {
+                if (info && info.paused) { am4RbTransient(job,'waiting: Research is using an aircraft'); return; }
+                if (!info || !info.looksValid) { am4RbTransient(job,'the modify panel is not readable right now'); return; }
                 var s = job.seats || {};
-                var seatsOk = (s.y == null) || (info && info.curE === s.y && info.curB === s.j && info.curF === s.f);
+                var seatsOk = am4RbJobIsCargo(job, info, row)
+                    ? (!job.cargoPct || (info && am4FleetCargoPctClose(am4FleetCargoCurrentPct(info), job.cargoPct)))
+                    : ((s.y == null) || (info && info.curE === s.y && info.curB === s.j && info.curF === s.f));
                 if (info && info.looksValid && info.mod1on && info.mod2on && info.mod3on && seatsOk) {
                     am4RbSetState(job,'routing',
                         'modification finished after ' + am4RbHuman(since) +
@@ -20983,9 +22238,52 @@ function am4RbAdvance(job) {
                         'creating the route to ' + job.newDestIcao);
                     return;
                 }
+                var isCargoCfg = am4RbJobIsCargo(job, info, row);
+                var modsOn = !!(info && info.looksValid && info.mod1on && info.mod2on && info.mod3on);
+                var curUsable = isCargoCfg
+                    ? !!(am4FleetCargoCurrentPct(info) && (am4FleetCargoCurrentPct(info).l + am4FleetCargoCurrentPct(info).h) > 0)
+                    : !!(info && (typeof am4PaxIsRoutable === 'function'
+                        ? am4PaxIsRoutable(info.curE, info.curB, info.curF)
+                        : (info.curE > 0 && info.curB > 0 && info.curF > 0)));
+                // The game sometimes keeps a slightly different layout than the one sent. With all
+                // three upgrades on and a routable layout there is nothing left to wait for.
+                if (modsOn && curUsable) {
+                    job.cfgMismatchAt = 0;
+                    am4RbSetState(job,'routing',
+                        'modification finished — the game kept ' + (isCargoCfg
+                            ? ('Large/Heavy ' + am4FleetCargoCurrentPct(info).l + '%/' + am4FleetCargoCurrentPct(info).h + '%')
+                            : ('Y' + info.curE + '/J' + info.curB + '/F' + info.curF)) +
+                        ' and all three upgrades are in place',
+                        'creating the route to ' + job.newDestIcao);
+                    return;
+                }
+                var curPctM = isCargoCfg ? am4FleetCargoCurrentPct(info) : null;
+                var haveTxt = isCargoCfg
+                    ? ('Large/Heavy ' + (curPctM ? curPctM.l : '?') + '%/' + (curPctM ? curPctM.h : '?') + '%')
+                    : ('Y' + info.curE + '/J' + info.curB + '/F' + info.curF);
+                var wantTxt = isCargoCfg
+                    ? (job.cargoPct ? ('Large/Heavy ' + job.cargoPct.l + '%/' + job.cargoPct.h + '%') : 'Large/Heavy')
+                    : (s.y != null ? ('Y' + s.y + '/J' + s.j + '/F' + s.f) : 'the ordered seats');
+                var missingMods = [];
+                if (!info.mod1on) missingMods.push('CO₂');
+                if (!info.mod2on) missingMods.push('Speed');
+                if (!info.mod3on) missingMods.push('Fuel');
+                var whatTxt = 'has ' + haveTxt + ' (ordered ' + wantTxt + ')' +
+                    (missingMods.length ? ('; upgrades missing: ' + missingMods.join(', ')) : '') +
+                    (!curUsable ? '; that layout cannot be routed' : '');
+                var RESEND_MS = 10 * 60 * 1000;
+                if (!job.cfgMismatchAt) { job.cfgMismatchAt = Date.now(); am4RbSaveQueue(); }
+                var mismatchFor = Date.now() - job.cfgMismatchAt;
+                if (mismatchFor >= RESEND_MS) {
+                    job.cfgMismatchAt = 0;
+                    am4RbSetState(job,'configuring',
+                        'the aircraft is available but the modification did not take — it ' + whatTxt,
+                        're-sending the seats + mods');
+                    return;
+                }
                 am4RbSay(job, null,
-                    'the aircraft is available again but its configuration does not match what was ordered yet',
-                    'checking again in ' + am4RbHuman(AM4_RB_CONFIG_POLL_MS));
+                    'the aircraft is available again but it ' + whatTxt,
+                    're-sending the modification in ' + am4RbHuman(RESEND_MS - mismatchFor) + ' if it still does not match');
             });
         }).catch(function (e) { am4RbTransient(job,'could not read the modification status: ' + e); });
     }
@@ -21002,8 +22300,8 @@ function am4RbAdvance(job) {
     // hours, and would have declared the aircraft broken long before the game was finished
     // with it. A miss now simply returns the job to the unbounded ⑤ wait.
     case'routing' : {
-        return am4RbFleetRow(job.aircraftId).then(function (row) {
-            if (!row) { am4RbTransient(job,'the aircraft is not in the selected-type fleet list'); return; }
+        return am4RbJobFleetRow(job).then(function (row) {
+            if (!row) { am4RbTransient(job,'the aircraft is not in the fleet list'); return; }
             if (!/Parked|Grounded/i.test(row.status)) {
                 am4RbSetState(job,'awaiting_config',
                     'the game still lists ' + job.reg + ' as "' + row.status +
@@ -21012,8 +22310,9 @@ function am4RbAdvance(job) {
                 return;
             }
             var seats = { y: row.y, j: row.j, f: row.f };
-            if (typeof am4PaxIsRoutable === 'function' ? !am4PaxIsRoutable(seats.y, seats.j, seats.f)
-                : (seats.y <= 0 || seats.j <= 0 || seats.f <= 0)) {
+            if (!am4RbJobIsCargo(job, null, row) &&
+                (typeof am4PaxIsRoutable === 'function' ? !am4PaxIsRoutable(seats.y, seats.j, seats.f)
+                : (seats.y <= 0 || seats.j <= 0 || seats.f <= 0))) {
                 var expCfgR = (typeof am4ExpLoadCfg === 'function') ? am4ExpLoadCfg() : {};
                 var topOrderR = (typeof am4PaxFillTopOrder === 'function')
                     ? am4PaxFillTopOrder(expCfgR)
@@ -21060,7 +22359,9 @@ function am4RbAdvance(job) {
                     var lateRange = am4RbRangeBlock(rc.distKm, rc.rangeKm, false);
                     if (lateRange) { am4RbFatal(job, job.newDestIcao + ' ' + lateRange); return; }
                 }
-                if (!job.newReg) { job.newReg = am4RbUniqueName(job.newDestIcao); }
+                // Always rename to the new dest (FCBB, FCBB-1, FCBB-2…) at create time.
+                job.newReg = am4RbPickRouteReg(job);
+                am4RbSaveQueue();
                 var isCargoRb = !!(row.cargo || rc.looksCargo || (rc.nativePrices && rc.nativePrices.type === 'cargo'));
                 var prices = am4FleetPricePlan(rc, isCargoRb);
                 if (!prices) {
@@ -21069,12 +22370,12 @@ function am4RbAdvance(job) {
                         : 'the game did not provide readable base ticket prices');
                     return;
                 }
-                job.pending = { action: 'route', at: Date.now() };
+                job.pending = { action: 'route', at: Date.now(), reg: job.newReg };
                 am4RbSaveQueue();
                 var url = am4FleetBuildRouteUrl(job.aircraftId, job.newDestId, job.newReg, prices, 200);
                 if (!url) { am4RbFatal(job,'could not build route URL'); return; }
-                console.log('[AM4 Bot Log] Strategy Rebuild routing ' + prices.type + ' with multiplied ticket prices (' +
-                    prices.source + '): ' + url);
+                console.log('[AM4 Bot Log] Strategy Rebuild routing ' + prices.type + ' as ' + job.newReg +
+                    ' with multiplied ticket prices (' + prices.source + '): ' + url);
                 return fetch(url, { credentials: 'include'}).then(function (r) { return r.text(); }).then(function (body) {
                     job.pending = null;
                     // The reply was previously thrown away, so a refusal looked exactly like a
@@ -21084,7 +22385,8 @@ function am4RbAdvance(job) {
                         am4RbTransient(job,'the game refused to create the route');
                         return;
                     }
-                    am4RbSetState(job,'verifying','route request sent for ' + job.newDestIcao,
+                    am4RbSetState(job,'verifying','route request sent for ' + job.newDestIcao +
+                        ' — renaming to ' + job.newReg,
                         'confirming with the game that the aircraft is really routed');
                 }).catch(function (e) { job.pending = null; am4RbTransient(job,'route creation failed: ' + e); });
             });
@@ -21108,11 +22410,12 @@ function am4RbAdvance(job) {
             job.newRouteId = String(liveRouteId);
             job.grounded = false; // the new route replaced the grounded old one
             am4RbBreaker.consecutiveFatal = 0; // a success clears the systemic-failure counter
-            return am4RbFleetRow(job.aircraftId).then(function (row) {
+            return am4RbJobFleetRow(job).then(function (row) {
                 am4RbSetState(job,'done',
                     'rebuilt: now flying ' + job.hubIcao + ' → ' + job.newDestIcao +
                     (job.newDistKm ? (' (' + Number(job.newDistKm).toLocaleString() + ' km)') : '') +
                     ' on Strategy ' + job.toStrategy + ' — ' + job.toStrategy + ' flights per 24 h' +
+                    (job.newReg ? (', named ' + job.newReg) : '') +
                     (row ? (', the game lists it as "' + row.status + '"') : ''),
                     (row && /Routed/i.test(row.status))
                         ?'Auto-Depart will fly it; nothing else to do'
@@ -21291,7 +22594,7 @@ function am4RbEnqueuePair(pair) {
         next: 'pre-flight checks',
         attempts: 0, nextTryAt: 0, pending: null, grounded: false, errorHistory: []
     };
-    job.newReg = am4RbUniqueName(pair.destIcao);
+    job.newReg = am4RbUniqueName(pair.destIcao, null, { excludeReg: p.reg });
     am4RbQueue.push(job);
     return job;
 }
@@ -21333,7 +22636,59 @@ function am4RbDue(job) {
     if (job.etaAt && Date.now() < (job.etaAt + 20000)) return false;
     return am4RbJobReady(job);
 }
-function am4RbUrgent(job) { return am4RbActionable(job.state) || am4RbDue(job); }
+function am4RbConfigReady(job) {
+    // A plane whose modify timer has cleared (Parked/Grounded) must jump the queue.
+    if (!job || job.state !== 'awaiting_config') return false;
+    if (!am4RbJobReady(job)) return false;
+    var st = String((job._sweepStatus || job.lastFleetStatus || '') || '');
+    return /Parked|Grounded/i.test(st);
+}
+function am4RbUrgent(job) {
+    return am4RbActionable(job.state) || am4RbDue(job) || am4RbConfigReady(job);
+}
+
+var am4RbSweepCache = { at: 0, byType: {} };
+function am4RbSweepRows(typeId, force) {
+    typeId = typeId || am4AircraftTypeId();
+    var key = String(typeId);
+    if (!force && am4RbSweepCache.byType[key] && (Date.now() - am4RbSweepCache.at) < 8000) {
+        return Promise.resolve(am4RbSweepCache.byType[key]);
+    }
+    return fetch('fleet.php?type=' + encodeURIComponent(typeId), { credentials: 'include' })
+        .then(function (r) { return r.text(); })
+        .then(function (html) {
+            var rows = am4FleetParseA380Rows(html, null);
+            am4RbSweepCache.at = Date.now();
+            am4RbSweepCache.byType[key] = rows;
+            return rows;
+        })
+        .catch(function (e) {
+            am4Diag('rebuild', 'fleet sweep failed: ' + e);
+            return am4RbSweepCache.byType[key] || [];
+        });
+}
+function am4RbSweepAnnotate() {
+    var need = am4RbQueue.filter(function (j) {
+        return j && (j.state === 'awaiting_config' || j.state === 'verifying' || j.state === 'awaiting_base');
+    });
+    if (!need.length) return Promise.resolve();
+    var types = {};
+    need.forEach(function (j) { types[String(am4RbJobTypeId(j))] = true; });
+    return Promise.all(Object.keys(types).map(function (tid) {
+        return am4RbSweepRows(parseInt(tid, 10), false).then(function (rows) {
+            var byId = {};
+            (rows || []).forEach(function (r) { byId[String(r.planeId)] = r; });
+            need.forEach(function (j) {
+                if (String(am4RbJobTypeId(j)) !== tid) return;
+                var row = byId[String(j.aircraftId)];
+                if (row) {
+                    j._sweepStatus = row.status || '';
+                    j.lastFleetStatus = row.status || '';
+                }
+            });
+        });
+    }));
+}
 
 function am4RbRunStep(job, label) {
     if (am4RbBusy) return false;
@@ -21367,27 +22722,27 @@ function am4RbTick(preferActionable) {
     am4RbRenderQueue();
     if (am4RbBusy || !am4RbAutoRun() || am4RbBreaker.trippedAt) return;
     if (typeof am4SuiteResearchBusy === 'function' && am4SuiteResearchBusy()) return;
-    var ready = am4RbQueue.filter(am4RbJobReady);
-    if (!ready.length) return;
-    var pool = ready;
-    if (preferActionable) {
-        // Urgent = a step that will do something, or an aircraft that should already be home.
-        // Both are work the batch is waiting on; a"still flying" poll is not.
-        var act = ready.filter(am4RbUrgent);
-        if (act.length) pool = act;
-    }
-    // v1.29 lesson: key the round-robin cursor on the STABLE full-queue position. Keyed on
-    // the ready list it degenerates to front-only, because a job that just progressed leaves
-    // that list and indexOf returns -1.
-    var lastIdx = -1;
-    if (am4RbLastId) {
-        for (var i = 0; i < am4RbQueue.length; i++) { if (am4RbQueue[i].id === am4RbLastId) { lastIdx = i; break; } }
-    }
-    var job = null;
-    for (var k = 0; k < pool.length; k++) { if (am4RbQueue.indexOf(pool[k]) > lastIdx) { job = pool[k]; break; } }
-    if (!job) job = pool[0];
-    am4RbLastId = job.id;
-    am4RbRunStep(job,'tick');
+    am4RbSweepAnnotate().then(function () {
+        if (am4RbBusy || !am4RbAutoRun() || am4RbBreaker.trippedAt) return;
+        var ready = am4RbQueue.filter(am4RbJobReady);
+        if (!ready.length) return;
+        var pool = ready;
+        if (preferActionable) {
+            var act = ready.filter(am4RbUrgent);
+            if (act.length) pool = act;
+        }
+        var cfgReady = pool.filter(am4RbConfigReady);
+        if (cfgReady.length) pool = cfgReady;
+        var lastIdx = -1;
+        if (am4RbLastId) {
+            for (var i = 0; i < am4RbQueue.length; i++) { if (am4RbQueue[i].id === am4RbLastId) { lastIdx = i; break; } }
+        }
+        var job = null;
+        for (var k = 0; k < pool.length; k++) { if (am4RbQueue.indexOf(pool[k]) > lastIdx) { job = pool[k]; break; } }
+        if (!job) job = pool[0];
+        am4RbLastId = job.id;
+        am4RbRunStep(job,'tick');
+    }).catch(function (e) { am4Diag('rebuild', 'tick sweep: ' + e); });
 }
 
 function am4RbForceStep(id) {
@@ -21516,9 +22871,11 @@ function am4RbApplySavedTypeTarget() {
     if (!AM4_CONFIG.rbSaveTypeTargets) return false;
     var tid = am4AircraftTypeId();
     var t = am4RbTypeTargetsLoad()[String(tid)];
-    if (!t || !t.from || !t.to || t.from === t.to) return false;
+    if (!t || t.from == null || t.to == null) return false;
     am4RbSel.from = +t.from;
     am4RbSel.to = +t.to;
+    am4RbClampSelToCap(am4RbStrategyCountsSync());
+    if (!am4RbIsFromAllDenser(am4RbSel.from) && am4RbSel.from === am4RbSel.to) return false;
     am4RbSel.userPicked = true;
     return true;
 }
@@ -21667,18 +23024,36 @@ function am4RbBuildPanel() {
     fromSel.value = String(am4RbSel.from); toSel.value = String(am4RbSel.to);
     fromSel.addEventListener('change', function () {
         if (am4RbSilentSelect) { am4RbSel.from = +fromSel.value; return; }
-        am4RbSel.userPicked = true; am4RbSel.from = +fromSel.value; am4RbOnStrategyChange();
+        am4RbSel.userPicked = true;
+        am4RbSel.from = +fromSel.value; // may be denser than Strategy panel N
+        am4RbClampSelToCap(am4RbStrategyCountsSync());
+        am4RbSilentSelect = true;
+        fromSel.value = String(am4RbSel.from);
+        toSel.value = String(am4RbSel.to);
+        am4RbSilentSelect = false;
+        am4RbOnStrategyChange();
         am4RbRememberTypeTarget();
     });
     toSel.addEventListener('change', function () {
         if (am4RbSilentSelect) { am4RbSel.to = +toSel.value; return; }
-        am4RbSel.userPicked = true; am4RbSel.to = +toSel.value; am4RbOnStrategyChange();
+        am4RbSel.userPicked = true; am4RbSel.to = +toSel.value;
+        am4RbClampSelToCap(am4RbStrategyCountsSync());
+        am4RbSilentSelect = true;
+        fromSel.value = String(am4RbSel.from);
+        toSel.value = String(am4RbSel.to);
+        am4RbSilentSelect = false;
+        am4RbOnStrategyChange();
         am4RbRememberTypeTarget();
     });
     document.getElementById('am4RbSwap').addEventListener('click', function () {
         am4RbSel.userPicked = true;
         var f = am4RbSel.from; am4RbSel.from = am4RbSel.to; am4RbSel.to = f;
-        fromSel.value = String(am4RbSel.from); toSel.value = String(am4RbSel.to);
+        // To cannot exceed Strategy panel N — denser side stays on From only.
+        am4RbClampSelToCap(am4RbStrategyCountsSync());
+        am4RbSilentSelect = true;
+        fromSel.value = String(am4RbSel.from);
+        toSel.value = String(am4RbSel.to);
+        am4RbSilentSelect = false;
         am4RbOnStrategyChange();
         am4RbRememberTypeTarget();
     });
@@ -21758,24 +23133,130 @@ function am4RbUpdateTurboHint() {
     }
 }
 
-function am4RbFillNSelects() {
+// Strategy panel N is the hard ceiling for Rebuild TO. FROM may list denser
+// strategies that planes already fly so those aircraft can be moved down.
+function am4RbPanelCapN() {
+    if (typeof am4StratEnsurePossibleN === 'function') am4StratEnsurePossibleN();
+    var n = (typeof am4StratLoadCfg === 'function') ? am4StratLoadCfg().n : 4;
+    return (typeof am4StratClampN === 'function') ? am4StratClampN(n) : Math.max(1, parseInt(n, 10) || 4);
+}
+function am4RbStrategyCountsSync() {
+    var c = {};
+    var fa = am4RbFleetCache;
+    if (!fa || !fa.planes || !fa.planes.length) return c;
+    fa.planes.forEach(function (p) {
+        if (!p || !p.strategy) return;
+        var n = parseInt(p.strategy, 10);
+        if (!isFinite(n)) return;
+        c[n] = (c[n] || 0) + 1;
+    });
+    return c;
+}
+function am4RbMergeCounts(counts) {
+    var out = am4RbStrategyCountsSync();
+    if (counts && typeof counts === 'object') {
+        Object.keys(counts).forEach(function (k) {
+            if (!/^\d+$/.test(k)) return;
+            var n = parseInt(k, 10);
+            var v = counts[k];
+            if (!(v > 0)) return;
+            out[n] = Math.max(out[n] || 0, v);
+        });
+    }
+    return out;
+}
+function am4RbToNs() {
+    var cap = am4RbPanelCapN();
+    var set = {}, n;
+    for (n = AM4_STRAT_N_MIN; n <= cap; n++) {
+        if (am4RbBand(n).possible) set[n] = true;
+    }
+    var out = Object.keys(set).map(function (k) { return parseInt(k, 10); })
+        .sort(function (a, b) { return a - b; });
+    if (!out.length) out = [cap];
+    return out;
+}
+function am4RbFromNs(counts) {
+    var set = {};
+    var merged = am4RbMergeCounts(counts);
+    am4RbToNs().forEach(function (n) { set[n] = true; });
+    Object.keys(merged).forEach(function (k) {
+        if (!(merged[k] > 0)) return;
+        var n = parseInt(k, 10);
+        if (n >= AM4_STRAT_N_MIN && n <= AM4_STRAT_N_MAX) set[n] = true;
+    });
+    // Never drop the user's current From — denser picks must stay clickable.
+    var cur = parseInt(am4RbSel && am4RbSel.from, 10);
+    if (am4RbIsFromAllDenser(cur)) set[AM4_RB_FROM_ALL_DENSER] = true;
+    else if (isFinite(cur) && cur >= AM4_STRAT_N_MIN && cur <= AM4_STRAT_N_MAX) set[cur] = true;
+    return Object.keys(set).map(function (k) { return parseInt(k, 10); })
+        .sort(function (a, b) { return a - b; });
+}
+function am4RbClampSelToCap(counts) {
+    var merged = am4RbMergeCounts(counts);
+    var toNs = am4RbToNs();
+    var fromNs = am4RbFromNs(merged);
+    var cap = am4RbPanelCapN();
+    function clampTo(n, list, prefer) {
+        n = parseInt(n, 10);
+        if (list.indexOf(n) !== -1) return n;
+        if (prefer != null && list.indexOf(prefer) !== -1) return prefer;
+        return list.length ? list[list.length - 1] : cap;
+    }
+    // Only TO is capped. FROM may be denser than the Strategy panel N (or "all denser").
+    if (am4RbSel.to > cap) am4RbSel.to = cap;
+    am4RbSel.to = clampTo(am4RbSel.to, toNs, cap);
+    var from = parseInt(am4RbSel.from, 10);
+    if (am4RbIsFromAllDenser(from)) {
+        am4RbSel.from = AM4_RB_FROM_ALL_DENSER;
+    } else if (fromNs.indexOf(from) !== -1) {
+        am4RbSel.from = from;
+    } else if (isFinite(from) && from >= AM4_STRAT_N_MIN && from <= AM4_STRAT_N_MAX) {
+        am4RbSel.from = from;
+        fromNs.push(from);
+        fromNs.sort(function (a, b) { return a - b; });
+    } else {
+        am4RbSel.from = clampTo(from, fromNs, from);
+    }
+    if (!am4RbIsFromAllDenser(am4RbSel.from) && am4RbSel.from === am4RbSel.to && fromNs.length > 1) {
+        var denser = fromNs.filter(function (n) { return n > am4RbSel.to; });
+        if (denser.length) am4RbSel.from = denser[denser.length - 1];
+        else {
+            var other = fromNs.filter(function (n) { return n !== am4RbSel.to && !am4RbIsFromAllDenser(n); });
+            if (other.length) am4RbSel.from = other[0];
+            else if (am4RbDenserPlaneCount(merged, am4RbSel.to) > 0) am4RbSel.from = AM4_RB_FROM_ALL_DENSER;
+        }
+    }
+}
+function am4RbFillNSelects(counts) {
     var fromSel = document.getElementById('am4RbFrom');
     var toSel = document.getElementById('am4RbTo');
     if (!fromSel || !toSel) return;
-    var set = {};
-    (typeof am4StratOptionNs === 'function' ? am4StratOptionNs() : [2, 3, 4]).forEach(function (n) { set[n] = true; });
-    set[am4RbSel.from] = true;
-    set[am4RbSel.to] = true;
-    var ns = Object.keys(set).map(function (k) { return parseInt(k, 10); }).sort(function (a, b) { return a - b; });
-    var html = function (sel) {
-        return ns.map(function (n) {
-            var band = am4RbBand(n);
-            var extra = band.possible ? '' : ' — beyond range';
-            return"<option value='" + n +"'" + (n === sel ? " selected" : "") +">Strategy " + n +" (" + n +" flights/24 h" + extra +")</option>" ;
-        }).join('');
-    };
-    fromSel.innerHTML = html(am4RbSel.from);
-    toSel.innerHTML = html(am4RbSel.to);
+    var merged = am4RbMergeCounts(counts);
+    am4RbClampSelToCap(merged);
+    var toNs = am4RbToNs();
+    var fromNs = am4RbFromNs(merged);
+    var denserN = am4RbDenserPlaneCount(merged, am4RbSel.to);
+    var fromHtml = '';
+    if (denserN > 0 || am4RbIsFromAllDenser(am4RbSel.from)) {
+        fromHtml += "<option value='" + AM4_RB_FROM_ALL_DENSER + "'" +
+            (am4RbIsFromAllDenser(am4RbSel.from) ? " selected" : "") +
+            ">All denser than To (&gt;" + am4RbSel.to + "× · " + denserN + " a/c)</option>";
+    }
+    fromHtml += fromNs.filter(function (n) { return !am4RbIsFromAllDenser(n); }).map(function (n) {
+        var band = am4RbBand(n);
+        var extra = band.possible ? '' : ' — beyond range';
+        var planes = merged[n] ? (' · ' + merged[n] + ' a/c') : '';
+        return"<option value='" + n +"'" + (n === am4RbSel.from ? " selected" : "") +
+            ">Strategy " + n +" (" + n +" flights/24 h" + extra + planes +")</option>" ;
+    }).join('');
+    toSel.innerHTML = toNs.map(function (n) {
+        var band = am4RbBand(n);
+        var extra = band.possible ? '' : ' — beyond range';
+        return"<option value='" + n +"'" + (n === am4RbSel.to ? " selected" : "") +
+            ">Strategy " + n +" (" + n +" flights/24 h" + extra +")</option>" ;
+    }).join('');
+    fromSel.innerHTML = fromHtml;
     am4RbSilentSelect = true;
     fromSel.value = String(am4RbSel.from);
     toSel.value = String(am4RbSel.to);
@@ -21814,26 +23295,36 @@ function am4RbAlignSelToFleet(counts) {
         am4RbFleetSource = 'snapshot';
         if (typeof am4RbApplySavedTypeTarget === 'function') am4RbApplySavedTypeTarget();
     }
-    var longest = (typeof am4StratLongestN === 'function') ? am4StratLongestN() : 2;
-    var wantTo = longest;
-    if (typeof am4StratLoadCfg === 'function') {
-        var sn = am4StratClampN(am4StratLoadCfg().n);
-        if (am4RbBand(sn).possible) wantTo = sn;
+    var cap = am4RbPanelCapN();
+    var wantTo = cap;
+    if (!am4RbBand(wantTo).possible) {
+        var toNs = am4RbToNs();
+        wantTo = toNs.length ? toNs[toNs.length - 1] : cap;
     }
+    // Always keep TO ≤ Strategy panel N (even if a saved target was denser).
+    if (am4RbSel.to > cap) am4RbSel.to = cap;
     if (!am4RbSel.userPicked) {
         am4RbSel.to = wantTo;
-        var fromCount = counts[am4RbSel.from] || 0;
-        if (!fromCount || am4RbSel.from === am4RbSel.to) {
-            var bestN = 0, bestC = 0;
-            Object.keys(counts).forEach(function (k) {
-                if (!/^\d+$/.test(k) || !counts[k]) return;
-                var n = parseInt(k, 10);
-                if (n === am4RbSel.to) return;
-                if (counts[k] > bestC) { bestC = counts[k]; bestN = n; }
-            });
-            if (bestN) am4RbSel.from = bestN;
+        // Mixed fleets: default From to every strategy denser than To (one Analyse).
+        if (am4RbDenserPlaneCount(counts, am4RbSel.to) > 0) {
+            am4RbSel.from = AM4_RB_FROM_ALL_DENSER;
+        } else {
+            var fromCount = counts[am4RbSel.from] || 0;
+            if (!fromCount || am4RbSel.from === am4RbSel.to) {
+                var bestN = 0, bestC = 0;
+                Object.keys(counts).forEach(function (k) {
+                    if (!/^\d+$/.test(k) || !counts[k]) return;
+                    var n = parseInt(k, 10);
+                    if (n === am4RbSel.to) return;
+                    if (counts[k] > bestC || (counts[k] === bestC && n > bestN)) {
+                        bestC = counts[k]; bestN = n;
+                    }
+                });
+                if (bestN) am4RbSel.from = bestN;
+            }
         }
     }
+    am4RbClampSelToCap(counts);
 }
 
 function am4RbRefreshStrategyInfo() {
@@ -21843,19 +23334,36 @@ function am4RbRefreshStrategyInfo() {
         var prevFrom = am4RbSel.from;
         var prevType = am4RbSel.typeId;
         am4RbAlignSelToFleet(c);
-        am4RbFillNSelects();
-        var warn = (am4RbSel.from === am4RbSel.to)
+        am4RbFillNSelects(c);
+        var capN = am4RbPanelCapN();
+        var denserN = am4RbDenserPlaneCount(c, am4RbSel.to);
+        var warn = (!am4RbIsFromAllDenser(am4RbSel.from) && am4RbSel.from === am4RbSel.to)
             ? "<div style='color:#f59e0b;'>Pick two different strategies — From and To are the same.</div>" : '';
         var toBand = am4RbBand(am4RbSel.to);
         if (!toBand.possible) {
             warn +="<div style='color:#ef4444;'>Strategy " + am4RbSel.to +" is beyond this type's range. Pick the max-range N as To.</div>" ;
         }
+        if (am4RbIsFromAllDenser(am4RbSel.from)) {
+            warn +="<div style='color:#38bdf8;'>From = all denser than " + am4RbSel.to +
+                "× (" + denserN + " a/c on S" + (am4RbSel.to + 1) + "+). To is capped at Strategy panel " +
+                capN + "×.</div>" ;
+        } else if (am4RbSel.from > capN) {
+            warn +="<div style='color:#38bdf8;'>From S" + am4RbSel.from +
+                " is denser than Strategy panel " + capN + "× — those planes can move down to S" +
+                am4RbSel.to + ". To cannot go above " + capN + "×.</div>" ;
+        }
+        var fromLine = am4RbIsFromAllDenser(am4RbSel.from)
+            ? ("All denser than S" + am4RbSel.to + " — <b style='color:#e2e8f0;'>" + denserN +
+                " aircraft</b> on S" + (am4RbSel.to + 1) + "+ now")
+            : (am4RbEsc(am4RbBandText(am4RbSel.from)) + " — <b style='color:#e2e8f0;'>" +
+                (c[am4RbSel.from] || 0) + " aircraft</b> on this strategy now");
         el.innerHTML =
             "<div style='color:#64748b; margin-bottom:4px;'>Aircraft: <b style='color:#e2e8f0;'>" +
             am4RbEsc((typeof am4AircraftName === 'function') ? am4AircraftName() : 'unknown') +
             "</b> — change in 🔎 Explorer, then ⟳ here.</div>" +
-            "<div>" + am4RbEsc(am4RbBandText(am4RbSel.from)) +" — <b style='color:#e2e8f0;'>" + (c[am4RbSel.from] || 0) +" aircraft</b> on this strategy now</div>" +
-            "<div>" + am4RbEsc(am4RbBandText(am4RbSel.to)) +" — target</div>" +
+            "<div>" + fromLine +"</div>" +
+            "<div>" + am4RbEsc(am4RbBandText(am4RbSel.to)) +" — target (capped at Strategy panel <b style='color:#e2e8f0;'>" +
+            capN +"×</b>)</div>" +
             "<div style='color:#64748b;'>Fleet: " + (function () {
                 var ns = [];
                 Object.keys(c).forEach(function (k) {
@@ -21869,8 +23377,8 @@ function am4RbRefreshStrategyInfo() {
             (c.bothEndsAreHubs ? ("<div style='color:#64748b;'>" + c.bothEndsAreHubs +
                 " aircraft fly between two of your own hubs; home is taken from the route's own direction.</div>") : "") +
             am4RbFleetProvenance() +
-            "<div style='color:#64748b;'>Rebuild fill bar: ≥" + AM4_RB_GOOD_FILL_PCT +
-            "% (Explorer may be stricter). The +10% Speed modification is required for these distance bands and will be installed during the rebuild.</div>" +
+            "<div style='color:#64748b;'>To ≤ Strategy panel N. Prefer <b>All denser than To</b> to move S7/S12/… down in one run. Rebuild fill bar: demand÷N ≥" +
+            AM4_RB_GOOD_FILL_PCT + "%. CO₂/Speed/Fuel are installed only if missing — already-present upgrades (e.g. Speed +10%) are kept, not re-bought.</div>" +
             warn;
         if (prevFrom !== am4RbSel.from || prevType !== am4RbSel.typeId || !am4RbSel.hubList.length) {
             am4RbHubsForStrategy(am4RbSel.from, false).then(function (hubs) {
@@ -21962,8 +23470,11 @@ function am4RbRenderHubList() {
     if (!list) return;
     var hubs = am4RbVisibleHubs();
     if (!am4RbSel.hubList.length) {
-        list.innerHTML ="<div style='color:#64748b;'>No aircraft are on Strategy " + am4RbSel.from +
-            " right now. Pick the From strategy that matches the S-numbers in ① (your fleet is classified by real route distance, not the leftover 2/3/4 labels).</div>";
+        list.innerHTML ="<div style='color:#64748b;'>No aircraft match From " +
+            (am4RbIsFromAllDenser(am4RbSel.from)
+                ? ("all denser than S" + am4RbSel.to)
+                : ("Strategy " + am4RbSel.from)) +
+            " right now. Pick the From that matches the S-numbers in ① (classified by real route distance).</div>";
     } else if (!hubs.length) {
         list.innerHTML ="<div style='color:#64748b;'>No hub matches that search.</div>" ;
     } else {
@@ -22020,7 +23531,18 @@ function am4RbUpdateHubCount() {
 
 function am4RbOnAnalyse() {
     if (am4RbSel.scanning) return;
-    if (am4RbSel.from === am4RbSel.to) { am4RbAnalyseMsg('From and To must be different strategies.','#ef4444'); return; }
+    am4RbClampSelToCap(am4RbStrategyCountsSync());
+    var capN = am4RbPanelCapN();
+    if (am4RbSel.to > capN) {
+        am4RbAnalyseMsg('To cannot exceed Strategy panel ' + capN + '×. Set 🎯 Strategy first, or pick a lower To.','#ef4444');
+        return;
+    }
+    if (!am4RbIsFromAllDenser(am4RbSel.from) && am4RbSel.from === am4RbSel.to) {
+        am4RbAnalyseMsg('From and To must be different strategies.','#ef4444'); return;
+    }
+    if (am4RbIsFromAllDenser(am4RbSel.from) && am4RbDenserPlaneCount(am4RbStrategyCountsSync(), am4RbSel.to) <= 0) {
+        am4RbAnalyseMsg('No aircraft are denser than Strategy ' + am4RbSel.to + '× right now.','#f59e0b'); return;
+    }
     if (!am4RbBand(am4RbSel.to).possible) {
         am4RbAnalyseMsg('Strategy ' + am4RbSel.to + ' is beyond this type\'s range. Set To to the max-range N.','#ef4444');
         return;
@@ -22105,7 +23627,9 @@ function am4RbOnAnalyse() {
             if (pairs > 0 && AM4_CONFIG.rbAutoQueueAfterAnalyse) {
                 var aq = am4RbAutoQueuePlan({ startAutoRun: !!AM4_CONFIG.rbOvernightAutoRun });
                 am4RbAnalyseMsg('✓ auto-queued ' + aq.queued + ' rebuild(s)' +
-                    (AM4_CONFIG.rbOvernightAutoRun ? ' · Auto-run ON' : ' — tick Auto-run to spend') +
+                    (aq.skipped ? (' · ' + aq.skipped + ' already in queue') : '') +
+                    (AM4_CONFIG.rbOvernightAutoRun || AM4_CONFIG.rbAutoQueueAfterAnalyse ? ' · Auto-run ' +
+                        (AM4_CONFIG.rbOvernightAutoRun ? 'ON' : 'off') : '') +
                     ' · ' + cached + '/' + results.length + ' hubs from cache','#10b981');
             }
         });
@@ -22162,7 +23686,7 @@ function am4RbRenderReview() {
         (capped ? (" <span style='color:#f59e0b;'>" + capped +" country list(s) hit the game's 50-row limit, so this is a floor, not the full picture.</span>") : "") +
         "</div>" +
         rows.join('') +
-        "<div style='font-size:9px; color:#64748b; margin-top:5px;'>Cost per aircraft: up to ~$43.1M if CO₂/Speed/Fuel still need installing (most of your fleet already has them, so usually far less), plus seat changes and a ~$1.5M route fee.</div>" +
+        "<div style='font-size:9px; color:#64748b; margin-top:5px;'>Cost per aircraft: only missing upgrades are bought (Speed +10% skipped if already installed). Worst case ~$43.1M if all three are missing; usually far less. Plus seat changes and a ~$1.5M route fee.</div>" +
         "<div style='display:flex; gap:8px; margin-top:6px; align-items:center;'>" +
         "<button id='am4RbQueueBtn' style='cursor:pointer; border:none; border-radius:5px; padding:6px 12px; font-family:monospace; font-size:12px; font-weight:bold; background:#4c1d95; color:#ede9fe;'>Queue selected</button>" +
         "<span id='am4RbQueueMsg' style='font-size:10px; color:#a78bfa; flex-grow:1;'></span></div>";
@@ -22384,6 +23908,8 @@ var am4OpsSeatBusy = false;
 var am4OpsPriceBusy = false;
 var am4OpsStaffBusy = false;
 var am4OpsHubBusy = false;
+var am4OpsHubWaitTimer = null;
+var am4OpsHubWaitLogged = false;
 var AM4_OPS_HEALTH_LAST_KEY = 'am4OpsHealthLast';
 var AM4_OPS_PRICE_LAST_KEY = 'am4OpsPriceLast';
 var AM4_OPS_STAFF_LAST_KEY = 'am4OpsStaffLast';
@@ -23156,9 +24682,28 @@ function am4OpsHubBuyCateringMissing(limit, duration, amount) {
     return next();
 }
 
+function am4OpsHubScheduleRetry() {
+    if (am4OpsHubWaitTimer) return;
+    if (!am4OpsHubWaitLogged) {
+        am4OpsHubWaitLogged = true;
+        if (typeof am4LogAction === 'function') {
+            am4LogAction('ops', '🏢 Hub maint waiting: a game popup is open — will try again after it closes');
+        }
+    }
+    am4OpsHubWaitTimer = setTimeout(function () {
+        am4OpsHubWaitTimer = null;
+        am4OpsHubTick(true);
+    }, 30000);
+}
+
 function am4OpsHubForceSoon(reason) {
     try { localStorage.removeItem(AM4_OPS_HUB_LAST_KEY); } catch (e0) { /* ignore */ }
     am4OpsHubBusy = false;
+    if (am4OpsHubWaitTimer) {
+        clearTimeout(am4OpsHubWaitTimer);
+        am4OpsHubWaitTimer = null;
+    }
+    am4OpsHubWaitLogged = false;
     if (typeof am4LogAction === 'function') {
         am4LogAction('ops', '🏢 Hub maint' + (reason ? (': ' + reason) : ' — running shortly'));
     }
@@ -23186,10 +24731,10 @@ function am4OpsHubTick(force) {
         return;
     }
     if (typeof am4OpsCanUseGamePopup === 'function' && !am4OpsCanUseGamePopup()) {
-        if (force && typeof am4LogAction === 'function') am4LogAction('ops', '🏢 Hub maint waiting: game popup busy — retry in 30s');
-        setTimeout(function () { am4OpsHubTick(true); }, 30000);
+        am4OpsHubScheduleRetry();
         return;
     }
+    am4OpsHubWaitLogged = false;
     am4OpsHubBusy = true;
     var limit = Math.max(1, Number(AM4_CONFIG.hubMaintLimit) || 3);
     var wearFloor = Number(AM4_CONFIG.hubLoungeWearPct);
@@ -23435,7 +24980,7 @@ function am4OpsSeatRebalanceTick() {
                     if (gate) { finish(); return; }
                     var url = am4FleetBuildModifyUrl(p.planeId, seats.y, seats.j, seats.f,
                         !!info.mod1on, !!info.mod2on, !!info.mod3on, false);
-                    return fetch(url, { credentials: 'include' }).then(function () {
+                    return am4RteGameGet(url).then(function () {
                         if (typeof am4LogAction === 'function') {
                             am4LogAction('ops', '💺 Seat rebalance ' + p.reg + ' → Y' + seats.y + '/J' + seats.j + '/F' + seats.f);
                         }
@@ -24094,8 +25639,8 @@ window.AM4Ops = {
         } catch (eHello) { /* private mode */ }
         try {
             if (typeof am4ShowLiveAction === 'function') {
-                am4ShowLiveAction('Cross-platform suite v' + AM4_SUITE_VERSION + ' loaded · ' +
-                    am4ResolvedPlatform().toUpperCase() + ' · open ⚙ to set Device', '#38bdf8');
+                am4ShowLiveAction('AM4 Suite v' + AM4_SUITE_VERSION + ' · ' +
+                    am4ResolvedPlatform().toUpperCase() + ' · open ⚙ for Device / Backup', '#38bdf8');
             } else if (typeof Android !== 'undefined' && Android.showToast) {
                 Android.showToast('AM4 cross-platform suite loaded');
             }
