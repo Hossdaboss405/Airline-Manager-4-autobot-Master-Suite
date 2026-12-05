@@ -1,7 +1,15 @@
 # Airline Manager 4 — Master Suite (HOSS)
 
 Unified Tampermonkey suite for Airline Manager 4 (PC / Android / iPhone browser).  
-Current build: **v2.210** (`AM4 PERFECT MASTER SUITE.js` / `.txt` — same script).
+Current build: **v2.211** (`AM4 PERFECT MASTER SUITE.js` / `.txt` — same script).
+
+### Auto-update (Tampermonkey)
+Once installed **from this repo’s raw URL** (or any install that keeps the script headers), Tampermonkey can pull new versions automatically:
+- The script declares `@updateURL` / `@downloadURL` pointing at [`AM4 PERFECT MASTER SUITE.js` on GitHub](https://raw.githubusercontent.com/Hossdaboss405/Airline-Manager-4-autobot-Master-Suite/main/AM4%20PERFECT%20MASTER%20SUITE.js).
+- Each release **must bump** `@version` (and `AM4_SUITE_VERSION`) or Tampermonkey will ignore the file.
+- Checks are **periodic** (often daily), not instant — users can force **Dashboard → Check for userscript updates**.
+- Copy-paste installs that stripped the header, or old installs from before `@updateURL` existed, **will not** auto-update until reinstalled once from the raw URL above.
+- Enable updates in Tampermonkey settings if they were turned off.
 
 Please note that this bot is against the Terms of Service of the game and its use may result in your account being banned. Use at your own risk.
 
@@ -135,7 +143,7 @@ Confirm install when prompted.
 Go to https://www.airlinemanager.com/ and log in.
 Hard-refresh the page (Ctrl+Shift+R / Cmd+Shift+R).
 You should see the suite UI (control bar, toggles, ⚙ settings, etc.).
-Console should log: `AM4 Suite v2.210 starting.` (version number matches the installed build).
+Console should log: `AM4 Suite v2.211 starting.` (version number matches the installed build).
 Turn on only the features you want.
 Open 📊 Status for the action log of what the bot is doing.
 If nothing appears:

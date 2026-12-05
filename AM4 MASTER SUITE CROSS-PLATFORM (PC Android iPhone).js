@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name AM4 MASTER SUITE CROSS-PLATFORM (PC / Android / iPhone) — HOSS
 // @namespace http://tampermonkey.net/am4-hoss-crossplatform
-// @version 2.210
+// @version 2.211
 // @description Unified AM4 suite for PC / Android / iPhone. One install covers all devices.
 // @author HOSS
 // @match *://airlinemanager.com/*
@@ -9,6 +9,8 @@
 // @run-at document-idle
 // @noframes
 // @icon https://www.google.com/s2/favicons?sz=64&domain=airlinemanager.com
+// @updateURL https://raw.githubusercontent.com/Hossdaboss405/Airline-Manager-4-autobot-Master-Suite/main/AM4%20PERFECT%20MASTER%20SUITE.js
+// @downloadURL https://raw.githubusercontent.com/Hossdaboss405/Airline-Manager-4-autobot-Master-Suite/main/AM4%20PERFECT%20MASTER%20SUITE.js
 // @grant none
 // ==/UserScript==
 
@@ -24,7 +26,7 @@
 (function() {
 'use strict';
 
-var AM4_SUITE_VERSION = '2.210';
+var AM4_SUITE_VERSION = '2.211';
 var AM4_SUITE_EDITION = 'unified'; // one file for PC + Android + iPhone
 
 // Guard: installing BOTH the PC edition and this cross-platform file doubles every
