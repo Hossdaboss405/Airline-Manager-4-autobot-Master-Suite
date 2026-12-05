@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name AM4 MASTER SUITE CROSS-PLATFORM (PC / Android / iPhone) — HOSS
 // @namespace http://tampermonkey.net/am4-hoss-crossplatform
-// @version 2.212
+// @version 2.213
 // @description Unified AM4 suite for PC / Android / iPhone. One install covers all devices.
 // @author HOSS
 // @match *://airlinemanager.com/*
@@ -26,7 +26,7 @@
 (function() {
 'use strict';
 
-var AM4_SUITE_VERSION = '2.212';
+var AM4_SUITE_VERSION = '2.213';
 var AM4_SUITE_EDITION = 'unified'; // one file for PC + Android + iPhone
 
 // Guard: installing BOTH the PC edition and this cross-platform file doubles every
@@ -2235,6 +2235,7 @@ function injectToggleControls() {
             // otherwise it would stay latched until the page is reloaded
             if (this.checked) isBotPausedDueToFunds = false;
             item.trigger();
+            try { if (typeof am4SyncKeepAliveFromToggles === 'function') am4SyncKeepAliveFromToggles(); } catch (eKa) { /* ignore */ }
         });
     });
     gear.addEventListener("click", toggleSettingsPanel);
@@ -19432,7 +19433,11 @@ function am4BuildSweepRoutedJobs() {
 
 function am4BuildSaveQueue() { try { localStorage.setItem(AM4_BUILD_QUEUE_KEY, JSON.stringify(am4BuildQueue)); } catch (e) { /* ignore */ } }
 function am4BuildAutoRun() { try { return localStorage.getItem(AM4_BUILD_AUTORUN_KEY) === '1'; } catch (e) { return false; } }
-function am4BuildSetAutoRun(on) { try { localStorage.setItem(AM4_BUILD_AUTORUN_KEY, on ?'1' : '0'); } catch (e) { /* ignore */ } am4BuildKeepAlive(on); }
+function am4BuildSetAutoRun(on) {
+    try { localStorage.setItem(AM4_BUILD_AUTORUN_KEY, on ?'1' : '0'); } catch (e) { /* ignore */ }
+    if (typeof am4SyncKeepAliveFromToggles === 'function') am4SyncKeepAliveFromToggles();
+    else am4BuildKeepAlive(on);
+}
 var AM4_BUILD_ACTIVE = ['order','await_delivery','modify','await_modify','route' ];
 
 // While a backlog exists, drain at this fast cadence (still ONE spend at a time) instead of waiting
@@ -19495,6 +19500,22 @@ function am4KeepAliveEnsure() {
     return !a.paused;
 }
 function am4KeepAliveRunning() { return !!(am4BuildKeepAliveEl && !am4BuildKeepAliveEl.paused); }
+
+// Keep silent audio alive for ANY suite automation (not only Build/Rebuild Auto-run).
+// Helps Android background tabs; cannot defeat phone Doze / killed browsers.
+function am4AnyAutomationWanted() {
+    var ids = ['autoDepartCheckbox','autoBuyerCheckbox','autoMarketingCheckbox','autoRepairCheckbox','autoCheckCheckbox'];
+    for (var i = 0; i < ids.length; i++) {
+        var cb = document.getElementById(ids[i]);
+        if (cb && cb.checked) return true;
+    }
+    try { if (localStorage.getItem(AM4_BUILD_AUTORUN_KEY) === '1') return true; } catch (e1) { /* ignore */ }
+    try { if (typeof AM4_RB_AUTORUN_KEY !== 'undefined' && localStorage.getItem(AM4_RB_AUTORUN_KEY) === '1') return true; } catch (e2) { /* ignore */ }
+    return false;
+}
+function am4SyncKeepAliveFromToggles() {
+    am4BuildKeepAlive(am4AnyAutomationWanted());
+}
 
 //================================================================================
 // Freeze-proof heartbeat
@@ -20502,7 +20523,8 @@ function am4BuildStartScheduler() {
     try { window.addEventListener('focus', function () { am4BuildTick(); }); } catch (e) { /* ignore */ }
     // If Auto-run was already on from a previous session, (re)start the keepalive so background ticks
     // survive the wait. play() may need a user gesture; it retries when Auto-run is toggled.
-    if (am4BuildAutoRun()) am4BuildKeepAlive(true);
+    if (typeof am4SyncKeepAliveFromToggles === 'function') am4SyncKeepAliveFromToggles();
+    else if (am4BuildAutoRun()) am4BuildKeepAlive(true);
     if (typeof am4FleetWatchStart === 'function') am4FleetWatchStart();
     // Stop leftover delivery-watch modifies for jobs already cancelled before this reload.
     try {
@@ -21788,7 +21810,8 @@ function am4RbSaveQueue() {
 function am4RbAutoRun() { try { return localStorage.getItem(AM4_RB_AUTORUN_KEY) === '1'; } catch (e) { return false; } }
 function am4RbSetAutoRun(on) {
     try { localStorage.setItem(AM4_RB_AUTORUN_KEY, on ?'1' : '0'); } catch (e) { /* ignore */ }
-    if (typeof am4BuildKeepAlive === 'function') am4BuildKeepAlive(on);
+    if (typeof am4SyncKeepAliveFromToggles === 'function') am4SyncKeepAliveFromToggles();
+    else if (typeof am4BuildKeepAlive === 'function') am4BuildKeepAlive(on);
 }
 
 // ── shared game calls ───────────────────────────────────────────────────────────
@@ -22857,7 +22880,8 @@ function am4RbStartScheduler() {
     // the moment the tab is looked at, and the silent-audio keepalive covers the rest.
     try { document.addEventListener('visibilitychange', function () { if (!document.hidden) am4RbTick(); }); } catch (e) { /* ignore */ }
     try { window.addEventListener('focus', function () { am4RbTick(); }); } catch (e) { /* ignore */ }
-    if (am4RbAutoRun() && typeof am4BuildKeepAlive === 'function') am4BuildKeepAlive(true);
+    if (typeof am4SyncKeepAliveFromToggles === 'function') am4SyncKeepAliveFromToggles();
+    else if (am4RbAutoRun() && typeof am4BuildKeepAlive === 'function') am4BuildKeepAlive(true);
     // Wired unconditionally, not only when Auto-run happens to be on at load: the heartbeat
     // is what re-arms the background clock after a reload, and it must be listening for the
     // first interaction whether or not the queue is running yet.

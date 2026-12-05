@@ -1,7 +1,7 @@
 # Airline Manager 4 — Master Suite (HOSS)
 
 Unified Tampermonkey suite for Airline Manager 4 (PC / Android / iPhone browser).  
-Current build: **v2.212** (`AM4 PERFECT MASTER SUITE.js` / `.txt` — same script).
+Current build: **v2.213** (`AM4 PERFECT MASTER SUITE.js` / `.txt` — same script).
 
 ### Auto-update (Tampermonkey)
 Once installed **from this repo’s raw URL** (or any install that keeps the script headers), Tampermonkey can pull new versions automatically:
@@ -19,6 +19,29 @@ Once installed **from this repo’s raw URL** (or any install that keeps the scr
 6. Optional: Dashboard → **Check for userscript updates** once to pull the latest build immediately.
 
 Without that Tampermonkey checkbox enabled, GitHub releases will sit unused until you update manually.
+
+### Mobile phones & 24×7 running (important)
+**Yes — today the suite only runs while the Airline Manager page is loaded in a browser tab.** There is no way for a normal Tampermonkey userscript to keep working after the OS kills the browser or fully suspends it. Asking someone to leave their phone unlocked on that tab 24/7 is **not** a reasonable requirement.
+
+| Setup | Realistic? | Notes |
+| --- | --- | --- |
+| **PC / mini-PC / old laptop left on** | Best | Leave Chrome/Firefox open on AM4; suite silent-audio keep-alive helps if the tab is in the background |
+| **Cheap Windows/Linux VPS or always-on home PC** | Best for “set and forget” | Same as PC; this is what power users should use for overnight |
+| **Android phone (Firefox + Tampermonkey)** | Partial | Can survive *some* backgrounding with keep-alive + battery exemptions; **screen-off / Doze often still pauses it** |
+| **iPhone / iPad** | Poor | Background JS is aggressively frozen; not suitable for unattended 24×7 |
+
+**What the suite already does to help:**
+- Silent looping audio keep-alive while any main automation (or Build/Rebuild Auto-run) is on — browsers are less likely to freeze a tab that is “playing media”
+- Heartbeat + wake-on-focus so queues catch up when you reopen the tab
+- Quiet hours so the account can stay idle overnight on purpose
+
+**What phones still cannot do reliably:**
+- Run with the screen off and the browser fully backgrounded for hours (Android Doze / iOS will throttle or kill it)
+- Run with the browser completely closed (no Tampermonkey process = no script)
+
+**Practical recommendation:** use a **plugged-in PC or mini PC** (or a small cloud desktop) for unattended Auto-Depart / Rebuild overnight. Use the phone for checking status and light control, not as the 24×7 host. On Android, if you still try phone hosting: Firefox + Tampermonkey, disable battery optimization for Firefox, keep the AM4 tab open, tap once after load so keep-alive audio can start, and expect gaps when the OS sleeps.
+
+A true “closed phone, still automates” product would need a **server-side bot** (not a page userscript). That is a different architecture and is not what this Tampermonkey suite is.
 
 Please note that this bot is against the Terms of Service of the game and its use may result in your account being banned. Use at your own risk.
 
@@ -153,7 +176,7 @@ Confirm install when prompted.
 Go to https://www.airlinemanager.com/ and log in.
 Hard-refresh the page (Ctrl+Shift+R / Cmd+Shift+R).
 You should see the suite UI (control bar, toggles, ⚙ settings, etc.).
-Console should log: `AM4 Suite v2.212 starting.` (version number matches the installed build).
+Console should log: `AM4 Suite v2.213 starting.` (version number matches the installed build).
 Turn on only the features you want.
 Open 📊 Status for the action log of what the bot is doing.
 If nothing appears:
