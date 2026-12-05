@@ -1,7 +1,7 @@
 # Airline Manager 4 — Master Suite (HOSS)
 
 Unified Tampermonkey suite for Airline Manager 4 (PC / Android / iPhone browser).  
-Current build: **v2.211** (`AM4 PERFECT MASTER SUITE.js` / `.txt` — same script).
+Current build: **v2.212** (`AM4 PERFECT MASTER SUITE.js` / `.txt` — same script).
 
 ### Auto-update (Tampermonkey)
 Once installed **from this repo’s raw URL** (or any install that keeps the script headers), Tampermonkey can pull new versions automatically:
@@ -61,6 +61,7 @@ This suite automates and assists the following. Turn on only what you want from 
 - [x] ★ longest-in-band routes sorted first; already-built detection
 - [x] Results table shows daily demand and ÷N per flight next to seat config
 - [x] One-click Build from Explorer results
+- [x] On-screen account balance updates after buys / routes / rebuilds (no full page refresh needed)
 - [x] Turbo scan (parallel countries + low throttle) optional
 - [x] Hub capacity planner (suggest buys from remaining ★ routes)
 - [x] Candidate hubs (score airports you don’t own yet)
@@ -143,7 +144,7 @@ Confirm install when prompted.
 Go to https://www.airlinemanager.com/ and log in.
 Hard-refresh the page (Ctrl+Shift+R / Cmd+Shift+R).
 You should see the suite UI (control bar, toggles, ⚙ settings, etc.).
-Console should log: `AM4 Suite v2.211 starting.` (version number matches the installed build).
+Console should log: `AM4 Suite v2.212 starting.` (version number matches the installed build).
 Turn on only the features you want.
 Open 📊 Status for the action log of what the bot is doing.
 If nothing appears:

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name AM4 MASTER SUITE CROSS-PLATFORM (PC / Android / iPhone) — HOSS
 // @namespace http://tampermonkey.net/am4-hoss-crossplatform
-// @version 2.211
+// @version 2.212
 // @description Unified AM4 suite for PC / Android / iPhone. One install covers all devices.
 // @author HOSS
 // @match *://airlinemanager.com/*
@@ -26,7 +26,7 @@
 (function() {
 'use strict';
 
-var AM4_SUITE_VERSION = '2.211';
+var AM4_SUITE_VERSION = '2.212';
 var AM4_SUITE_EDITION = 'unified'; // one file for PC + Android + iPhone
 
 // Guard: installing BOTH the PC edition and this cross-platform file doubles every
@@ -1756,6 +1756,56 @@ function getBankBalance() {
     return 0;
 }
 
+// Game money mutations answer with scripts like: minus_content('headerAccount', 1500000).
+// Silent fetch / jQuery dataType:text never runs those, so the on-screen balance freezes
+// until a full refresh. Apply only the cash HUD helpers — never eval full response scripts
+// (those also open popups / toasts we do not want from background Rebuild/Explorer work).
+function am4SetHeaderAccountText(text) {
+    var el = document.getElementById('headerAccount');
+    if (!el) return false;
+    el.innerText = String(text == null ? '' : text);
+    return true;
+}
+function am4NudgeHeaderAccount(delta) {
+    var el = document.getElementById('headerAccount');
+    if (!el) return false;
+    var cur = getBankBalance();
+    var next = cur + (Number(delta) || 0);
+    if (!isFinite(next)) return false;
+    var prev = String(el.innerText || el.textContent || '');
+    var hasDollar = /\$/.test(prev);
+    var formatted = (next < 0 ? '-' : '') + (hasDollar ? '$' : '') +
+        Math.abs(Math.round(next)).toLocaleString('en-US');
+    el.innerText = formatted;
+    return true;
+}
+function am4ApplyGameUiScripts(html) {
+    html = String(html || '');
+    if (!html || html.length < 8) return { applied: 0 };
+    var applied = 0;
+    function run(fnName, id, amount) {
+        amount = Number(amount);
+        if (!isFinite(amount)) return;
+        id = String(id || '');
+        if (typeof window[fnName] === 'function') {
+            try { window[fnName](id, amount); applied++; return; } catch (eFn) { /* fall through */ }
+        }
+        if (id === 'headerAccount' || /account|money|cash|balance/i.test(id)) {
+            if (am4NudgeHeaderAccount(fnName === 'plus_content' ? amount : -Math.abs(amount))) applied++;
+        }
+    }
+    var reMinus = /minus_content\s*\(\s*['"]([^'"]+)['"]\s*,\s*([0-9.]+)\s*\)/gi;
+    var rePlus = /plus_content\s*\(\s*['"]([^'"]+)['"]\s*,\s*([0-9.]+)\s*\)/gi;
+    var m;
+    while ((m = reMinus.exec(html))) run('minus_content', m[1], m[2]);
+    while ((m = rePlus.exec(html))) run('plus_content', m[1], m[2]);
+    var reSet = /(?:\$|#)\(\s*['"]#?headerAccount['"]\s*\)\s*\.\s*(?:text|html)\s*\(\s*['"]([^'"]+)['"]/gi;
+    while ((m = reSet.exec(html))) {
+        if (am4SetHeaderAccountText(m[1])) applied++;
+    }
+    return { applied: applied };
+}
+
 // The old"buyAll" fallback is gone. No such control exists in the current markup,
 // its server-side validity was never confirmed, and it fired whenever the amount
 // argument was undefined - i.e. exactly when something upstream had gone wrong.
@@ -1804,6 +1854,7 @@ function call(url, unusedRetryArg, onSuccess) {
         // HTTP 200 only means the request was answered. Whether the game accepted it
         // is decided by the caller, which reads the response body back.
         console.log('[AM4 Bot Log] Purchase request answered: ' + url.split('?')[0]);
+        try { am4ApplyGameUiScripts(xhr.responseText); } catch (eBal) { /* ignore */ }
         if (typeof onSuccess === 'function') onSuccess(xhr.responseText);
     };
     // The game's own Ajax helper disables caching on every mutating request; a cached
@@ -10992,7 +11043,10 @@ function am4FleetSendOrder(url) {
     if (typeof am4RteGameGet === 'function') {
         return am4RteGameGet(url).then(function (res) { return (res && res.body) || ''; });
     }
-    return fetch(url, { credentials: 'include'}).then(function (r) { return r.text(); });
+    return fetch(url, { credentials: 'include'}).then(function (r) { return r.text(); }).then(function (body) {
+        try { am4ApplyGameUiScripts(body); } catch (eBal) { /* ignore */ }
+        return body;
+    });
 }
 
 function am4FleetLoadOrderBindings() {
@@ -14948,9 +15002,11 @@ function am4RteGameGet(url) {
                 dataType: 'text',
                 timeout: 25000,
                 success: function (response, _st, xhr) {
+                    var body = response == null ? '' : String(response);
+                    try { am4ApplyGameUiScripts(body); } catch (eBal) { /* ignore */ }
                     resolve({
                         status: (xhr && xhr.status) ? xhr.status : 200,
-                        body: response == null ?'' : String(response)
+                        body: body
                     });
                 },
                 error: function (xhr, status) {
@@ -14959,9 +15015,11 @@ function am4RteGameGet(url) {
                         resolve({ status: 0, body: '', timedOut: true });
                         return;
                     }
+                    var errBody = (xhr && xhr.responseText) ? String(xhr.responseText) : '';
+                    try { am4ApplyGameUiScripts(errBody); } catch (eBal2) { /* ignore */ }
                     resolve({
                         status: (xhr && xhr.status) || 0,
-                        body: (xhr && xhr.responseText) ? String(xhr.responseText) : ''
+                        body: errBody
                     });
                 }
             });
@@ -14973,7 +15031,9 @@ function am4RteGameGet(url) {
             headers: {'X-Requested-With' : 'XMLHttpRequest'}
         }, 25000).then(function (r) {
             return r.text().then(function (body) {
-                resolve({ status: r.status, body: body || ''});
+                body = body || '';
+                try { am4ApplyGameUiScripts(body); } catch (eBal3) { /* ignore */ }
+                resolve({ status: r.status, body: body });
             });
         }).catch(function (e) {
             resolve({ status: 0, body: '', timedOut: true, error: String(e) });
@@ -16959,8 +17019,12 @@ function am4FleetSubmitCheckedRoute(p, chk, reg, ci) {
         if (!url) throw new Error('ticket prices were not available');
         console.log('[AM4 Bot Log] Fleet Assistant creating ' + prices.type + ' route with ' + prices.source +
             ' and configured multipliers: ' + url);
-        return fetch(url, { credentials: 'include'}).then(function (r) { return r.text(); });
+        var send = (typeof am4RteGameGet === 'function')
+            ? am4RteGameGet(url).then(function (res) { return (res && res.body) || ''; })
+            : fetch(url, { credentials: 'include'}).then(function (r) { return r.text(); });
+        return send;
     }).then(function (body) {
+        try { am4ApplyGameUiScripts(body); } catch (eBal) { /* ignore */ }
         if (/too low|not enough|insufficient|cannot afford|denied|invalid|error|failed/i.test(body || '')) {
             throw new Error('the game refused the route request');
         }
@@ -18532,6 +18596,7 @@ function am4FleetCargoModifyDo(url) {
             if (finished) return;
             finished = true;
             var s = String(body || '').replace(/\s+/g, ' ').trim();
+            try { am4ApplyGameUiScripts(s); } catch (eBal) { /* ignore */ }
             console.log('[AM4 Bot Log] cargo modify response via ' + via + ' ' + s.length +
                 'b: ' + s.slice(0, 280));
             resolve({ body: s, via: via });
@@ -20271,7 +20336,11 @@ function am4BuildAdvanceJob(job) {
                 am4BuildNote(job,'creating route as ' + reg + '…');
                 console.log('[AM4 Bot Log] Build routing ' + prices.type + ' name=' + reg +
                     ' with multiplied ticket prices (' + prices.source + '): ' + url);
-                return fetch(url, { credentials: 'include'}).then(function (r) { return r.text(); }).then(function () {
+                var sendBuildRoute = (typeof am4RteGameGet === 'function')
+                    ? am4RteGameGet(url).then(function (res) { return (res && res.body) || ''; })
+                    : fetch(url, { credentials: 'include'}).then(function (r) { return r.text(); });
+                return sendBuildRoute.then(function (body) {
+                    try { am4ApplyGameUiScripts(body); } catch (eBal) { /* ignore */ }
                     return am4FleetListAllRows(true).then(function (after) {
                         var plane = after.filter(function (x) { return String(x.planeId) === String(job.planeId); })[0];
                         if (plane && am4BuildJobAlreadyRouted(plane, job)) {
@@ -22378,8 +22447,12 @@ function am4RbAdvance(job) {
                 if (!url) { am4RbFatal(job,'could not build route URL'); return; }
                 console.log('[AM4 Bot Log] Strategy Rebuild routing ' + prices.type + ' as ' + job.newReg +
                     ' with multiplied ticket prices (' + prices.source + '): ' + url);
-                return fetch(url, { credentials: 'include'}).then(function (r) { return r.text(); }).then(function (body) {
+                var sendRoute = (typeof am4RteGameGet === 'function')
+                    ? am4RteGameGet(url).then(function (res) { return (res && res.body) || ''; })
+                    : fetch(url, { credentials: 'include'}).then(function (r) { return r.text(); });
+                return sendRoute.then(function (body) {
                     job.pending = null;
+                    try { am4ApplyGameUiScripts(body); } catch (eBal) { /* ignore */ }
                     // The reply was previously thrown away, so a refusal looked exactly like a
                     // success. Read it: a refused create costs nothing, but silently treating it
                     // as sent is how a job reaches ⑦ with nothing to verify.
