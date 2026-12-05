@@ -9,7 +9,16 @@ Once installed **from this repo’s raw URL** (or any install that keeps the scr
 - Each release **must bump** `@version` (and `AM4_SUITE_VERSION`) or Tampermonkey will ignore the file.
 - Checks are **periodic** (often daily), not instant — users can force **Dashboard → Check for userscript updates**.
 - Copy-paste installs that stripped the header, or old installs from before `@updateURL` existed, **will not** auto-update until reinstalled once from the raw URL above.
-- Enable updates in Tampermonkey settings if they were turned off.
+
+**Turn this on in Tampermonkey (required):**
+1. Click the Tampermonkey icon → **Dashboard**.
+2. Open the **Settings** tab.
+3. Find **Userscript updates** (sometimes labeled Update / Check interval).
+4. Enable / check the option for **automatic updates** (and **automatic installation** of updates if shown as a separate button/checkbox — e.g. “Auto update mode” / “Install updates automatically”).
+5. Set the check interval to something reasonable (e.g. Every day, or Every 12 hours).
+6. Optional: Dashboard → **Check for userscript updates** once to pull the latest build immediately.
+
+Without that Tampermonkey checkbox enabled, GitHub releases will sit unused until you update manually.
 
 Please note that this bot is against the Terms of Service of the game and its use may result in your account being banned. Use at your own risk.
 
