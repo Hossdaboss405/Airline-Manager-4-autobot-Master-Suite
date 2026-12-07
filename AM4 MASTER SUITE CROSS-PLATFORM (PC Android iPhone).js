@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name AM4 MASTER SUITE CROSS-PLATFORM (PC / Android / iPhone) — HOSS
 // @namespace http://tampermonkey.net/am4-hoss-crossplatform
-// @version 2.213
+// @version 2.225
 // @description Unified AM4 suite for PC / Android / iPhone. One install covers all devices.
 // @author HOSS
 // @match *://airlinemanager.com/*
@@ -26,8 +26,80 @@
 (function() {
 'use strict';
 
-var AM4_SUITE_VERSION = '2.213';
+var AM4_SUITE_VERSION = '2.225';
 var AM4_SUITE_EDITION = 'unified'; // one file for PC + Android + iPhone
+
+function am4Ultimate() {
+    try {
+        if (window.AM4_ULTIMATE && typeof window.AM4_ULTIMATE === 'object') return window.AM4_ULTIMATE;
+        var raw = localStorage.getItem('am4UltimateConfig');
+        if (raw) { window.AM4_ULTIMATE = JSON.parse(raw) || {}; return window.AM4_ULTIMATE; }
+    } catch (e) {}
+    return window.AM4_ULTIMATE || {};
+}
+function am4UltFlag(key, fallback) {
+    var u = am4Ultimate();
+    return (u && u[key] != null) ? u[key] : fallback;
+}
+function am4UltDryRun() {
+    var u = am4Ultimate();
+    return !!(u.dryRunMode || u.paperAirlineMode || (window.AM4_CONFIG && window.AM4_CONFIG.dryRunMode));
+}
+function am4UltSpendHourState() {
+  var hour = Math.floor(Date.now() / 3600000);
+  var st = {};
+  try { st = JSON.parse(localStorage.getItem('am4UltSpendHour') || '{}') || {}; } catch (e) { st = {}; }
+  if (st.h !== hour) st = { h: hour, spent: 0 };
+  return st;
+}
+function am4UltAllowSpend(amount) {
+  amount = Number(amount) || 0;
+  var u = am4Ultimate();
+  if (am4UltDryRun()) {
+    try { if (typeof am4Log === 'function') am4Log('[Ultimate] dry-run blocked spend $' + amount); } catch (e) {}
+    try { console.log('[AM4 Bot Log] dry-run blocked spend', amount); } catch (e2) {}
+    return false;
+  }
+  if (u.emergencyMode || u._emergencyLatch) return false;
+  var gate = Number(u.confirmGateAmount || (window.AM4_CONFIG && window.AM4_CONFIG.confirmGateAmount) || 0);
+  if (gate > 0 && amount >= gate) {
+    try { console.log('[AM4 Bot Log] confirm gate blocked', amount, gate); } catch (e0) {}
+    return false;
+  }
+  var cap = Number(u.spendCircuitPerHour || (window.AM4_CONFIG && window.AM4_CONFIG.spendCircuitPerHour) || 0);
+  try {
+    if (u.spendCircuitBreaker !== false && cap > 0) {
+      var st = am4UltSpendHourState();
+      if ((st.spent || 0) + amount > cap) {
+        console.log('[AM4 Bot Log] circuit breaker blocked', amount, st.spent, cap);
+        return false;
+      }
+    }
+  } catch (e) {}
+  return true;
+}
+function am4UltRecordSpend(amount) {
+  amount = Number(amount) || 0;
+  if (amount <= 0) return;
+  try {
+    var st = am4UltSpendHourState();
+    st.spent = (st.spent || 0) + amount;
+    localStorage.setItem('am4UltSpendHour', JSON.stringify(st));
+  } catch (e) {}
+}
+function am4UltRouteBlacklisted(icaoOrDest) {
+    try {
+        var bl = String(am4UltFlag('routeBlacklist', '') || '');
+        if (!bl) return false;
+        var needle = String(icaoOrDest || '').toUpperCase();
+        if (!needle) return false;
+        var parts = bl.toUpperCase().split(/[,;\s]+/).filter(Boolean);
+        for (var i = 0; i < parts.length; i++) {
+            if (needle === parts[i] || needle.indexOf(parts[i]) >= 0) return true;
+        }
+    } catch (e) {}
+    return false;
+}
 
 // Guard: installing BOTH the PC edition and this cross-platform file doubles every
 // automation. Soft-warn in console + toast; still run so a lone install is not blocked.
@@ -124,6 +196,15 @@ var AM4_DEFAULT_CONFIG = {
     departIntervalMin: 15,
     departMethod: 'request', // always request — button mode removed (game reports scripted Depart All clicks)
     routeCostIndex: 200, // 0-200; ~107 maximises alliance contribution/hour, 200 maximises income
+    // Before each Auto-Depart, open every landed plane and set #costSlider to routeCostIndex
+    // (or that type's per-type RCI when set).
+    departSetCostIndex: true,
+    ecoMarketingEnabled: true,
+    airlineMarketingEnabled: true,
+    cargoMarketingEnabled: true,
+    charterMarketingEnabled: true,
+    marketingStrength: 4,
+    marketingDuration: 6, // 6 = 24 hours on the game's 4/8/12/16/20/24 list
     alertDesktop: true,
     alertDiscordWebhook: '', // optional Discord webhook URL for needs-attention / cash / wear alerts
     sellAutoContinue: false, // keep selling as planes of the chosen type land
@@ -228,7 +309,7 @@ var AM4_DEFAULT_CONFIG = {
     campaigns: [
         { type: 5, label:"Eco-friendly (pax + cargo)" , enabled: true, tier: 1, duration: 6, hasDuration: false, fixedHours: 12, description: "" , tierPrices: {}, allowedTiers: [1], durationOptions: [], resourceKind:"cash" },
         { type: 1, label:"Airline reputation (pax)" , enabled: true, tier: 1, duration: 6, hasDuration: true, fixedHours: 24, description: "" , tierPrices: {}, allowedTiers: [1, 2, 3, 4], durationOptions: AM4_HOURLY_DURATIONS(), resourceKind:"cash" },
-        { type: 2, label:"Cargo reputation" , enabled: false, tier: 1, duration: 6, hasDuration: true, fixedHours: 24, description: "" , tierPrices: {}, allowedTiers: [1, 2, 3, 4], durationOptions: AM4_HOURLY_DURATIONS(), resourceKind:"cash" },
+        { type: 2, label:"Cargo reputation" , enabled: true, tier: 1, duration: 6, hasDuration: true, fixedHours: 24, description: "" , tierPrices: {}, allowedTiers: [1, 2, 3, 4], durationOptions: AM4_HOURLY_DURATIONS(), resourceKind:"cash" },
         { type: 10, label:"Charter reputation" , enabled: false, tier: 1, duration: 6, hasDuration: true, fixedHours: 24, description: "" , tierPrices: {}, allowedTiers: [1, 2, 3, 4], durationOptions: AM4_HOURLY_DURATIONS(), resourceKind:"cash" },
         // Brand Marketing raises airline, cargo AND charter reputation at once, but it
         // is billed in POINTS. Shipped switched OFF on purpose: points are bought with
@@ -471,6 +552,40 @@ function loadAm4Config() {
         }
     }
     merged.departMethod = 'request';
+    // Per-campaign strength and duration saved from the EXE Settings tab.
+    var mktChoices = merged.marketingCampaigns;
+    if (typeof mktChoices === 'string' && mktChoices.trim()) {
+        try { mktChoices = JSON.parse(mktChoices); } catch (eMkt) { mktChoices = null; }
+    }
+    if (mktChoices && typeof mktChoices === 'object' && Array.isArray(merged.campaigns)) {
+        merged.campaigns.forEach(function (c) {
+            if (!c) return;
+            var pick = mktChoices[String(c.type)];
+            if (!pick || typeof pick !== 'object') return;
+            if (pick.enabled != null) c.enabled = !!pick.enabled;
+            if (pick.tier != null && isFinite(parseInt(pick.tier, 10))) c.tier = parseInt(pick.tier, 10);
+            if (pick.duration != null && isFinite(parseInt(pick.duration, 10))) c.duration = parseInt(pick.duration, 10);
+        });
+    } else if (Array.isArray(merged.campaigns)) {
+        var mktTier = parseInt(merged.marketingStrength, 10);
+        if (!isFinite(mktTier)) mktTier = 4;
+        var mktDur = parseInt(merged.marketingDuration, 10);
+        if (!isFinite(mktDur)) mktDur = 6;
+        merged.campaigns.forEach(function (c) {
+            if (!c) return;
+            var t = Number(c.type);
+            if (t === 5 && merged.ecoMarketingEnabled !== false) c.enabled = true;
+            if (t === 1 && merged.airlineMarketingEnabled !== false) {
+                c.enabled = true; c.tier = mktTier; c.duration = mktDur;
+            }
+            if (t === 2 && merged.cargoMarketingEnabled !== false) {
+                c.enabled = true; c.tier = mktTier; c.duration = mktDur;
+            }
+            if (t === 10 && merged.charterMarketingEnabled !== false) {
+                c.enabled = true; c.tier = mktTier; c.duration = mktDur;
+            }
+        });
+    }
     var rci = parseInt(merged.routeCostIndex, 10);
     if (!isFinite(rci) || rci < 0 || rci > 200) rci = 200;
     merged.routeCostIndex = rci;
@@ -519,10 +634,20 @@ function loadAm4Config() {
         merged.hubListVersion = 1;
         try { localStorage.setItem(AM4_CONFIG_KEY, JSON.stringify(merged)); } catch (eHub) { /* ignore */ }
     }
+    try {
+        var _u = am4Ultimate();
+        if (_u && _u.deliveryWatchAutoRoute) { merged.deliveryWatchRoute = true; }
+        if (_u && (_u.dryRunMode || _u.paperAirlineMode)) { merged.dryRunMode = true; }
+    } catch (eUltCfg) {}
     return merged;
 }
 
 var AM4_CONFIG = loadAm4Config();
+try {
+    var _uBoot = am4Ultimate();
+    if (_uBoot && _uBoot.deliveryWatchAutoRoute) { AM4_CONFIG.deliveryWatchRoute = true; }
+    if (_uBoot && (_uBoot.dryRunMode || _uBoot.paperAirlineMode)) { AM4_CONFIG.dryRunMode = true; }
+} catch (eUltBoot) {}
 
 //================================================================================
 // Device platform (PC / Android / iPhone). The suite only runs where a userscript
@@ -693,6 +818,14 @@ function am4WriteLease() {
     } catch (err) { /* storage blocked - fall through to single-tab behaviour */ }
 }
 
+// Drop whatever lock a previous copy left in this browser, then take it.
+function am4ForceClaimLease() {
+    try { localStorage.removeItem(AM4_LEASE_KEY); } catch (err) { /* ignore */ }
+    am4LeaseWarned = false;
+    am4WriteLease();
+    console.log('[AM4 Bot Log] Cleared the acting-tab lock. This tab is the one that will depart, buy, and maintain.');
+}
+
 // True when this tab currently owns the right to spend money / click things.
 // Claims a free or expired lease on the spot.
 function am4CanMutate() {
@@ -733,11 +866,14 @@ function am4ReleaseLease() {
 }
 
 function am4StartLeaseHeartbeat() {
-    // Deliberately does NOT claim on startup. A tab claims the lease only when it is
-    // about to mutate (am4CanMutate at each spend/click site). Claiming eagerly here
-    // was the bug: an idle second tab grabbed the lease and its heartbeat renewed it
-    // forever, so the tab the user was actually automating in could never act again.
-    setInterval(function() {
+    // A soft restart runs this script again in the same page. The previous copy's
+    // heartbeat would keep refreshing the old lock and block every purchase.
+    if (window.__am4LeaseHeartbeat) {
+        clearInterval(window.__am4LeaseHeartbeat);
+        window.__am4LeaseHeartbeat = 0;
+    }
+    am4ForceClaimLease();
+    window.__am4LeaseHeartbeat = setInterval(function() {
         var lease = am4ReadLease();
         if (!lease || lease.owner !== am4TabID) return;
         // Hold the lease only while genuinely acting; hand it back the moment this tab
@@ -1835,6 +1971,10 @@ function buyCO2(intAmount, onSuccess) {
 // already booked, and a retry would then buy the same thing twice. Failures are
 // logged loudly and left for the next regular cycle instead.
 function call(url, unusedRetryArg, onSuccess) {
+    if (url.indexOf('mode=do') !== -1 && am4UltDryRun()) {
+        console.log('[AM4 Bot Log] dry-run blocked purchase request: ' + url.split('?')[0]);
+        return;
+    }
     var xhr = new XMLHttpRequest();
     xhr.timeout = 30000;
     var settled = false;
@@ -1983,6 +2123,15 @@ function triggerRepairToggle() {
         clearTimeout(autoRepairTimeoutID);
         am4AbortMaintenanceIfOwner('repair');
     }
+}
+
+function am4ResumeCheckedAutomation() {
+    am4ForceClaimLease();
+    var starters = [triggerDepartToggle, triggerBuyerToggle, triggerMarketingToggle, triggerRepairToggle, triggerCheckToggle];
+    for (var i = 0; i < starters.length; i++) {
+        try { starters[i](); } catch (err) { /* one failed start must not block the others */ }
+    }
+    console.log('[AM4 Bot Log] Restarted depart, fuel buy, marketing, repair, and check.');
 }
 
 function triggerCheckToggle() {
@@ -2140,7 +2289,13 @@ function am4GetControlMountTarget() {
 }
 
 function injectToggleControls() {
-    if (document.getElementById("autoDepartCheckbox")) return;
+    if (document.getElementById("autoDepartCheckbox")) {
+        // Re-inject keeps the checkboxes, so the change events never fire again.
+        // The previous copy kept the departure timer and the new copy held the lock,
+        // which is why departures were skipped. Start every checked function again.
+        am4ResumeCheckedAutomation();
+        return;
+    }
     am4InjectTries++;
     var navbarTarget = am4GetControlMountTarget();
     if (!navbarTarget) {
@@ -2374,6 +2529,7 @@ var AM4_SETTINGS_SCHEMA = [
     { section:"DEPART" },
     { key:"departIntervalMin" , label:"Auto-Depart every (min)" , type:"float" , min: 1 },
     { key:"routeCostIndex" , label:"Route cost index (0-200)" , type:"int" , min:0 , max:200 },
+    { key:"departSetCostIndex" , label:"Before Auto-Depart, set cost index on every landed plane" , type:"bool" },
     { key:"alertDesktop" , label:"Desktop alerts (needs attention / cash / wear)" , type:"bool" },
     { key:"alertDiscordWebhook" , label:"Discord webhook URL (optional)" , type:"text" , valueType:"string" , placeholder:"https://discord.com/api/webhooks/..." },
     { key:"departMaxBatches" , label:"Max depart clicks per run" , type:"int" , min: 1 },
@@ -2870,6 +3026,386 @@ function setupClosePopProtection() {
 //================================================================================
 // Parts 5 & 6 of 13: Core Control Background Timers & Background Evaluators
 //================================================================================
+// Cost index the next departure should use: per-type map when this plane's type is listed,
+// otherwise the global route cost index (your 107 alliance setting).
+function am4DepartCiTarget(fleetId) {
+    var base = parseInt(AM4_CONFIG && AM4_CONFIG.routeCostIndex, 10);
+    if (!isFinite(base)) base = 107;
+    base = Math.max(0, Math.min(200, base));
+    var map = AM4_CONFIG && AM4_CONFIG.routeCostIndexByType;
+    if (typeof map === 'string' && map.trim()) {
+        try { map = JSON.parse(map); } catch (eMap) { map = null; }
+    }
+    if (map && typeof map === 'object') {
+        var snap = (window.statusData || {})[String(fleetId)] || (window.statusData || {})[fleetId] || {};
+        var tid = snap.typeId != null ? snap.typeId : (snap.type != null ? snap.type : snap.ac);
+        if (tid != null && map[String(tid)] != null) {
+            var n = parseInt(map[String(tid)], 10);
+            if (isFinite(n)) return Math.max(0, Math.min(200, n));
+        }
+    }
+    return base;
+}
+
+var AM4_DEPART_CI_DONE_KEY = 'am4DepartCiDone';
+
+function am4DepartCiMemory() {
+    try {
+        var raw = JSON.parse(localStorage.getItem(AM4_DEPART_CI_DONE_KEY) || '{}');
+        return (raw && typeof raw === 'object') ? raw : {};
+    } catch (e) {
+        return {};
+    }
+}
+
+function am4RememberDepartCi(fleetId, target) {
+    var mem = am4DepartCiMemory();
+    mem[String(fleetId)] = Number(target);
+    try {
+        var sd = window.statusData || {};
+        Object.keys(mem).forEach(function (id) {
+            if (!sd[id] && !sd[Number(id)]) delete mem[id];
+        });
+        localStorage.setItem(AM4_DEPART_CI_DONE_KEY, JSON.stringify(mem));
+    } catch (eSave) { /* ignore */ }
+}
+
+function am4DepartCiAlreadySet(fleetId, target) {
+    var mem = am4DepartCiMemory();
+    return Number(mem[String(fleetId)]) === Number(target);
+}
+
+function am4ReadCostSliderValue() {
+    var el = document.getElementById('costSlider');
+    if (!el) return null;
+    var $ = window.jQuery || window.$;
+    if ($) {
+        try { return Number($(el).slider('value')); } catch (e1) { /* not ready */ }
+    }
+    var handle = el.querySelector('.ui-slider-handle');
+    if (handle && handle.style && handle.style.left) {
+        var pct = parseFloat(handle.style.left);
+        if (isFinite(pct)) return Math.round(pct / 100 * 200);
+    }
+    return null;
+}
+
+// Drive the game's own #costSlider (the one that appears when a landed plane is clicked).
+// jQuery UI "value" plus slide/stop/change so the game's save handler actually runs.
+function am4WriteCostSlider(target) {
+    var el = document.getElementById('costSlider');
+    var $ = window.jQuery || window.$;
+    if (!el || !$) return false;
+    var v = Math.max(0, Math.min(200, Number(target) || 0));
+    try {
+        var $el = $(el);
+        var max = 200;
+        try { max = Number($el.slider('option', 'max')) || 200; } catch (eMax) { max = 200; }
+        v = Math.max(0, Math.min(max, v));
+        $el.slider('value', v);
+        var inst = $el.data('ui-slider') || $el.data('uiSlider');
+        if (inst && typeof inst._trigger === 'function') {
+            var ui = { value: v, handle: inst.handle };
+            inst._trigger('slide', null, ui);
+            inst._trigger('stop', null, ui);
+            inst._trigger('change', null, ui);
+        }
+        return true;
+    } catch (eSet) {
+        return false;
+    }
+}
+
+function am4OpenLandedCostPanel(fleetId) {
+    var row = document.getElementById('flightStatus' + fleetId);
+    if (typeof window.showFlightInfo === 'function') {
+        try {
+            var icon = 0;
+            if (row) {
+                var oc = String(row.getAttribute('onclick') || '');
+                var im = oc.match(/showFlightInfo\s*\(\s*[^,]+,\s*\d+\s*,\s*(\d+)/i);
+                if (im) icon = Number(im[1]) || 0;
+            }
+            window.showFlightInfo(row || document.body, Number(fleetId) || fleetId, icon);
+            return true;
+        } catch (eShow) { /* fall through */ }
+    }
+    if (row) {
+        try { row.click(); return true; } catch (eClick) { /* ignore */ }
+    }
+    return false;
+}
+
+// Before Depart All: click each landed plane, set #costSlider, then continue.
+function am4PreDepartSetCostIndex(onDone) {
+    var done = (typeof onDone === 'function') ? onDone : function () {};
+    if (AM4_CONFIG && AM4_CONFIG.departSetCostIndex === false) {
+        done({ skipped: true });
+        return;
+    }
+    if (typeof am4CanMutate === 'function' && !am4CanMutate()) {
+        console.log('[AM4 Bot Log] Pre-depart cost index skipped: another tab is acting.');
+        done({ skipped: true });
+        return;
+    }
+    var ids = (typeof am4OpsListLandedFleetIds === 'function') ? am4OpsListLandedFleetIds() : [];
+    if (!ids.length) {
+        done({ set: 0, checked: 0 });
+        return;
+    }
+    var pending = [];
+    var skipped = 0;
+    ids.forEach(function (fleetId) {
+        if (am4DepartCiAlreadySet(fleetId, am4DepartCiTarget(fleetId))) skipped++;
+        else pending.push(fleetId);
+    });
+    if (!pending.length) {
+        console.log('[AM4 Bot Log] Pre-depart cost index: ' + skipped +
+            ' plane(s) already set — leaving them alone.');
+        done({ set: 0, same: skipped, skipped: skipped, checked: ids.length });
+        return;
+    }
+    var i = 0, setN = 0, same = 0, failed = 0;
+    console.log('[AM4 Bot Log] Pre-depart cost index: ' + pending.length +
+        ' new plane(s); ' + skipped + ' already set and skipped.');
+    (function next() {
+        if (i >= pending.length) {
+            var note = '🎚 Pre-depart cost index: set ' + setN + ' once, already stored ' +
+                (skipped + same) + ', failed ' + failed + ' / ' + ids.length;
+            console.log('[AM4 Bot Log] ' + note);
+            if (typeof am4LogAction === 'function') am4LogAction('depart', note);
+            done({ set: setN, same: same + skipped, failed: failed, skipped: skipped, checked: ids.length });
+            return;
+        }
+        var fleetId = pending[i++];
+        var target = am4DepartCiTarget(fleetId);
+        if (!am4OpenLandedCostPanel(fleetId)) {
+            failed++;
+            setTimeout(next, 80);
+            return;
+        }
+        var tries = 0;
+        (function waitSlider() {
+            var cur = am4ReadCostSliderValue();
+            if (cur == null) {
+                if (++tries < 25) { setTimeout(waitSlider, 120); return; }
+                failed++;
+                setTimeout(next, 80);
+                return;
+            }
+            if (cur === target) {
+                same++;
+                am4RememberDepartCi(fleetId, target);
+                setTimeout(next, 60);
+                return;
+            }
+            if (!am4WriteCostSlider(target)) {
+                failed++;
+                setTimeout(next, 80);
+                return;
+            }
+            setN++;
+            am4RememberDepartCi(fleetId, target);
+            if (setN <= 6) {
+                console.log('[AM4 Bot Log] Cost index ' + fleetId + ': ' + cur + ' → ' + target + ' (once)');
+            }
+            // Let the game's slider stop/change handler save before the next plane.
+            setTimeout(next, 280);
+        })();
+    })();
+}
+
+// Below this, a departure buys fuel and CO2 up to a full tank even when the
+// market is above the normal price limit.
+var AM4_DEPART_LOW_STOCK = 1000000;
+
+function am4ParseQtyText(raw) {
+    var s = String(raw || '').replace(/,/g, '').trim();
+    var m = s.match(/(\d+(?:\.\d+)?)\s*([kmb])?/i);
+    if (!m) return null;
+    var n = parseFloat(m[1]);
+    if (!isFinite(n)) return null;
+    var suf = (m[2] || '').toLowerCase();
+    if (suf === 'k') n *= 1000;
+    else if (suf === 'm') n *= 1000000;
+    else if (suf === 'b') n *= 1000000000;
+    return Math.round(n);
+}
+
+function am4ReadHeaderTank(kind) {
+    var needle = kind === 'fuel' ? 'fuel.php' : 'co2.php';
+    var nodes = document.querySelectorAll('[onclick*="' + needle + '"], a[href*="' + needle + '"]');
+    var best = null;
+    for (var i = 0; i < nodes.length; i++) {
+        var node = nodes[i];
+        if (node.closest && node.closest('#fuelMain, #co2Main, #popup, #am4SettingsPanel')) continue;
+        var text = (node.innerText || node.textContent || '').replace(/\s+/g, ' ');
+        var bits = text.match(/\d[\d,]*(?:\.\d+)?\s*[kmb]?/ig) || [];
+        for (var j = 0; j < bits.length; j++) {
+            var n = am4ParseQtyText(bits[j]);
+            if (n == null || n < 0 || n > 1e12) continue;
+            if (best == null || n > best) best = n;
+        }
+    }
+    return best;
+}
+
+function am4ReadTankStock(html, spec, freeCapacity) {
+    var sandbox = document.createElement('div');
+    sandbox.innerHTML = html || '';
+    var root = sandbox.querySelector('#' + spec.rootId) || sandbox;
+    var text = String(root.textContent || '').replace(/\s+/g, ' ');
+    var ids = ['tankAmount', 'inTank', 'currentAmount', 'tankNow', 'haveAmount', 'curCapacity'];
+    var i;
+    for (i = 0; i < ids.length; i++) {
+        var el = root.querySelector('#' + ids[i]);
+        if (!el) continue;
+        var fromId = am4ParseQtyText(el.textContent);
+        if (fromId != null) return { stock: fromId, how: ids[i] };
+    }
+    var labeled = text.match(/(?:currently\s+in\s+tank|in\s+your\s+tank|in\s+tank|your\s+tank)\s*[:\-]?\s*([\d][\d,]*(?:\.\d+)?\s*[kmb]?)/i);
+    if (labeled) {
+        var fromLabel = am4ParseQtyText(labeled[1]);
+        if (fromLabel != null) return { stock: fromLabel, how: 'label' };
+    }
+    var slash = text.match(/([\d][\d,]*(?:\.\d+)?)\s*\/\s*([\d][\d,]*(?:\.\d+)?)/);
+    if (slash) {
+        var now = am4ParseQtyText(slash[1]);
+        var max = am4ParseQtyText(slash[2]);
+        if (now != null && max != null && max >= now) return { stock: now, how: 'ratio' };
+    }
+    var capLabel = text.match(/(?:tank\s+capacity|total\s+capacity|maximum\s+capacity)\s*[:\-]?\s*([\d][\d,]*(?:\.\d+)?\s*[kmb]?)/i);
+    if (capLabel && isFinite(freeCapacity)) {
+        var cap = am4ParseQtyText(capLabel[1]);
+        if (cap != null && cap >= freeCapacity) return { stock: cap - freeCapacity, how: 'capacity-minus-free' };
+    }
+    var header = am4ReadHeaderTank(spec.url.indexOf('co2') === 0 ? 'co2' : 'fuel');
+    if (header != null) return { stock: header, how: 'header' };
+    return { stock: null, how: 'unread', snippet: text.slice(0, 220) };
+}
+
+function am4FetchConsumablePanel(key, cb) {
+    var spec = AM4_CONSUMABLES[key];
+    var req = new XMLHttpRequest();
+    var settled = false;
+    var finish = function (panel) {
+        if (settled) return;
+        settled = true;
+        cb(panel);
+    };
+    req.timeout = 20000;
+    req.ontimeout = function () { finish(null); };
+    req.onerror = function () { finish(null); };
+    req.onreadystatechange = function () {
+        if (req.readyState !== 4 || settled) return;
+        if (req.status !== 200) { finish(null); return; }
+        var panel = am4ParseConsumablePanel(req.responseText, spec);
+        if (!panel) { finish(null); return; }
+        var stock = am4ReadTankStock(req.responseText, spec, panel.capacity);
+        panel.stock = stock.stock;
+        panel.stockHow = stock.how;
+        panel.snippet = stock.snippet || '';
+        finish(panel);
+    };
+    req.open('GET', spec.url + '?_=' + Date.now(), true);
+    req.send();
+}
+
+// One low tank is filled to the top, ignoring the normal $/lb limit. A second
+// pass only happens when the first purchase actually reduced free capacity.
+function am4FillLowTank(key, runID, done) {
+    var spec = AM4_CONSUMABLES[key];
+    var pass = 0;
+    var step = function () {
+        if (runID !== am4DepartRunID) return;
+        if (++pass > 3) { done(); return; }
+        am4FetchConsumablePanel(key, function (panel) {
+            if (runID !== am4DepartRunID) return;
+            if (!panel) {
+                console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ': tank page did not load — departing without a top-up.');
+                done();
+                return;
+            }
+            var stockText = panel.stock == null ? 'unreadable' : panel.stock.toLocaleString();
+            console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ': in tank ' + stockText +
+                ' | room ' + panel.capacity.toLocaleString() + ' | $' + panel.price +
+                ' (price limit ignored when under 1,000,000).');
+            if (panel.stock == null) {
+                if (panel.snippet) console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' page text: ' + panel.snippet);
+                done();
+                return;
+            }
+            if (panel.stock >= AM4_DEPART_LOW_STOCK || panel.capacity <= 0) { done(); return; }
+            if (!am4CanMutate()) {
+                console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' top-up skipped: another tab is the acting tab.');
+                done();
+                return;
+            }
+            var amount = panel.capacity;
+            var reserve = Number(AM4_CONFIG.cashReserve) || 0;
+            var available = getBankBalance() - reserve;
+            if (!(available > 0)) {
+                console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' is under 1,000,000 but cash is inside the reserve.');
+                done();
+                return;
+            }
+            var affordable = Math.floor(available / panel.price * 1000);
+            if (affordable < amount) amount = affordable;
+            if (!(amount > 0)) { done(); return; }
+            var cost = Math.ceil(amount * panel.price / 1000);
+            if (typeof am4UltAllowSpend === 'function' && !am4UltAllowSpend(cost)) {
+                console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' top-up blocked by the spend gate (~$' + cost.toLocaleString() + ').');
+                done();
+                return;
+            }
+            var beforeFree = panel.capacity;
+            console.log('[AM4 Bot Log] Pre-depart filling ' + spec.label + ' — in tank ' +
+                panel.stock.toLocaleString() + ' is under 1,000,000. Buying ' + amount.toLocaleString() +
+                ' at $' + panel.price + ' regardless of the price limit.');
+            am4LogAction('buyer', (spec.label === 'Fuel' ? '⛽' : '🌱') + ' Pre-depart fill ' +
+                amount.toLocaleString() + ' ' + spec.label + ' (~$' + cost.toLocaleString() + ' @ $' + panel.price + ')');
+            spec.buy(amount, function (body) {
+                if (runID !== am4DepartRunID) return;
+                if (/not enough|too low|insufficient|cannot afford|denied|error/i.test(body || '')) {
+                    console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' purchase was refused.');
+                    done();
+                    return;
+                }
+                if (typeof am4UltRecordSpend === 'function') am4UltRecordSpend(cost);
+                var history = spec.history();
+                history.push({ price: panel.price, amount: amount });
+                if (history.length > 20) history.shift();
+                if (typeof am4RefreshOverlayBuyRows === 'function') am4RefreshOverlayBuyRows();
+                setTimeout(function () {
+                    if (runID !== am4DepartRunID) return;
+                    am4FetchConsumablePanel(key, function (again) {
+                        if (!again || again.stock == null) { done(); return; }
+                        if (again.stock >= AM4_DEPART_LOW_STOCK || again.capacity <= 0) { done(); return; }
+                        if (again.capacity < beforeFree - 1000) { step(); return; }
+                        console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' is still ' +
+                            again.stock.toLocaleString() + ' after the purchase. Not buying the same tank again.');
+                        done();
+                    });
+                }, 700);
+            });
+        });
+    };
+    step();
+}
+
+function am4PreDepartFillTanks(runID, done) {
+    console.log('[AM4 Bot Log] Checking fuel and CO2 before departure.');
+    am4ShowLiveAction('⛽ Checking fuel and CO2 before depart…', '#38bdf8');
+    am4SetStatus('depart', { state: 'running', note: 'checking fuel and CO2' });
+    am4FillLowTank('fuel', runID, function () {
+        if (runID !== am4DepartRunID) return;
+        am4FillLowTank('co2', runID, function () {
+            if (runID !== am4DepartRunID) return;
+            done();
+        });
+    });
+}
+
 function autoDepartRoutine() {
     // Clear any existing timers first to prevent multiple stacked threads
     clearTimeout(autoDepartTimeoutID);
@@ -2895,14 +3431,29 @@ function autoDepartRoutine() {
                 am4ShowLiveAction('🛫 Departing aircraft…','#38bdf8');
                 executeDepartAllAction(0, runID);
             };
-            // Correct under- and overpriced tickets on ALL landed aircraft BEFORE they leave.
-            if (AM4_CONFIG.priceAuditEnabled && typeof am4OpsPreDepartPriceAudit === 'function') {
-                am4ShowLiveAction('💵 Price audit before depart…','#38bdf8');
-                am4SetStatus('depart', { state: 'running', note: 'price audit before depart' });
-                am4OpsPreDepartPriceAudit(startDepart);
-            } else {
-                startDepart();
-            }
+            var startAfterCi = function () {
+                if (runID !== am4DepartRunID) return;
+                // Correct under- and overpriced tickets on ALL landed aircraft BEFORE they leave.
+                if (AM4_CONFIG.priceAuditEnabled && typeof am4OpsPreDepartPriceAudit === 'function') {
+                    am4ShowLiveAction('💵 Price audit before depart…','#38bdf8');
+                    am4SetStatus('depart', { state: 'running', note: 'price audit before depart' });
+                    am4OpsPreDepartPriceAudit(startDepart);
+                } else {
+                    startDepart();
+                }
+            };
+            var startAfterTanks = function () {
+                if (runID !== am4DepartRunID) return;
+                // Set #costSlider on every landed plane (click, not Details) before they leave.
+                if (AM4_CONFIG.departSetCostIndex !== false) {
+                    am4ShowLiveAction('🎚 Setting cost index before depart…','#38bdf8');
+                    am4SetStatus('depart', { state: 'running', note: 'setting cost index on landed planes' });
+                    am4PreDepartSetCostIndex(startAfterCi);
+                } else {
+                    startAfterCi();
+                }
+            };
+            am4PreDepartFillTanks(runID, startAfterTanks);
         }
     }
 
@@ -3046,6 +3597,19 @@ function executeDepartAllAction(batchIndex, runID) {
     if (!am4CanMutate()) {
         stop("Departure skipped: another AM4 tab is the acting tab.");
         return;
+    }
+    if (batch === 0 && am4UltFlag('autoPauseDepartLowCash', false)) {
+        var departCashFloor = Number(am4UltFlag('autoPauseDepartCashBelow', 0)) || 0;
+        if (departCashFloor > 0 && typeof getBankBalance === 'function') {
+            var departCash = getBankBalance();
+            if (isFinite(departCash) && departCash < departCashFloor) {
+                console.log('[AM4 Bot Log] Ultimate: auto-depart paused — cash $' +
+                    Math.round(departCash).toLocaleString() + ' below $' + departCashFloor.toLocaleString());
+                am4SetStatus('depart', { state: 'waiting', note: 'paused: cash below Ultimate floor' });
+                stop('Departure paused: cash below Ultimate autoPauseDepartCashBelow.');
+                return;
+            }
+        }
     }
     if (batch >= AM4_CONFIG.departMaxBatches) {
         stop("Departure batch cap (" + AM4_CONFIG.departMaxBatches +") reached - more may remain, resuming next cycle.");
@@ -3242,10 +3806,13 @@ function checkAndRenewCampaign(type) {
             scheduleCampaignCheck(type, retryMs,'panel not recognised');
             return;
         }
-        // Only the acting tab buys - a second tab would buy the same campaign again
+        // Only the acting tab buys. A restart leaves the previous script's lock
+        // behind in this same page, which is what was skipping cargo. Take the
+        // lock and buy on this pass instead of waiting.
         if (!am4CanMutate()) {
-            scheduleCampaignCheck(type, retryMs,'another tab is the acting tab');
-            return;
+            am4WriteLease();
+            am4LeaseWarned = false;
+            console.log('[AM4 Bot Log] Took the acting-tab lock and buying ' + campaign.label + ' now.');
         }
         // Double-buy guard: if this type was bought moments ago (e.g. the cycle was
         // torn down and restarted while the first purchase was still settling on the
@@ -3277,6 +3844,11 @@ function checkAndRenewCampaign(type) {
             scheduleCampaignCheck(type, retryMs,'blocked: daily campaign cap reached');
             return;
         }
+        if (campaign.resourceKind !== 'points' && boughtCost > 0 && !am4UltAllowSpend(boughtCost)) {
+            console.log('[AM4 Bot Log] BLOCKED buying ' + campaign.label + ' - Ultimate spend gate (~$' + boughtCost.toLocaleString() + ').');
+            scheduleCampaignCheck(type, retryMs,'blocked: ultimate spend gate');
+            return;
+        }
 
         // Snapshot what is actually being bought - the user may edit the settings
         // while the purchase is in flight, and the sleep must match the real campaign
@@ -3296,7 +3868,10 @@ function checkAndRenewCampaign(type) {
                 return;
             }
             // Purchase looks accepted: record its cash cost against the rolling daily cap.
-            if (boughtCost > 0) am4LogCampaignSpend(boughtCost);
+            if (boughtCost > 0) {
+                am4LogCampaignSpend(boughtCost);
+                am4UltRecordSpend(boughtCost);
+            }
             // HTTP 200 still is not proof the campaign started. Sleeping for its full
             // runtime on an unverified purchase is the worst case: the airline runs
             // uncovered for up to a day while the log claims it was bought.
@@ -3359,13 +3934,19 @@ function am4VerifyCampaignStarted(type, runID, label, hours) {
 // checks do not all leave at the same instant.
 function startCampaignRenewal() {
     clearCampaignTimers();
+    am4WriteLease();
     var enabled = (AM4_CONFIG.campaigns || []).filter(function(c) { return c.enabled; });
     if (enabled.length === 0) {
         console.log('[AM4 Bot Log] Auto-Buy Mktg is on but no campaign is ticked in the settings panel.');
         return;
     }
-    var stagger = 0;
-    enabled.forEach(function(c) {
+    var cargoFirst = enabled.filter(function(c) { return c.type === 2; });
+    var rest = enabled.filter(function(c) { return c.type !== 2; });
+    if (cargoFirst.length) {
+        scheduleCampaignCheck(2, 400, 'buying cargo now');
+    }
+    var stagger = 1500;
+    rest.forEach(function(c) {
         stagger += am4RandomDelay(1500, 6000);
         scheduleCampaignCheck(c.type, stagger,'initial check');
     });
@@ -4983,13 +5564,18 @@ function am4RunConsumableStep(runID, key, state, done) {
         if (amount <= 0) { finish('nothing to buy (capacity full or balance too low).'); return; }
 
         var cost = Math.ceil(amount * panel.price / 1000);
-        state.spent += cost;
+        if (!am4UltAllowSpend(cost)) {
+            if (state.notes) state.notes.push(spec.label + ': Ultimate spend gate blocked ~$' + cost.toLocaleString());
+            finish('Ultimate spend gate blocked purchase.');
+            return;
+        }
         console.log('[AM4 Bot Log] Buying ' + amount + ' ' + spec.label + ' for about $' + cost.toLocaleString() + '.');
         am4LogAction('buyer', (spec.label === 'Fuel' ?'⛽' : '🌱') + ' Bought ' + amount.toLocaleString() + ' ' + spec.label + ' (~$' + cost.toLocaleString() + ' @ $' + panel.price + ')');
         am4ConsumablePurchase(spec, amount, function() {
             if (runID !== am4BuyerRunID) return;
-            // Recorded only after the server accepted it, so failed purchases never
-            // pollute the overlay averages
+            // Cycle + Ultimate spend only after the server accepted the buy
+            state.spent += cost;
+            am4UltRecordSpend(cost);
             var history = spec.history();
             history.push({ price: panel.price, amount: amount });
             if (history.length > 20) history.shift();
@@ -5332,8 +5918,8 @@ function am4RefreshAllianceMetrics() {
         am4AllianceTimer = setTimeout(am4RefreshAllianceMetrics,
             am4Jitter((Number(AM4_CONFIG.allianceRefreshMin) || 10) * 60 * 1000));
     };
-    // Only worth reading while the overlay is actually showing the numbers
-    if (!AM4_CONFIG.overlayEnabled || document.hidden) { reschedule(); return; }
+    // Still read while the window is hidden so the EXE HUD gets cash and contribution.
+    if (!AM4_CONFIG.overlayEnabled) { reschedule(); return; }
     // Quiet hours: skip the alliance read too, so nothing hits the server overnight
     if (am4InQuietHours()) { am4AllianceTimer = setTimeout(am4RefreshAllianceMetrics, am4QuietRescheduleMs()); return; }
 
@@ -5371,6 +5957,12 @@ function am4RefreshAllianceMetrics() {
                         memberId: row.id.replace('al-list-','')
                     };
                     try { localStorage.setItem('am4AllianceMetrics', JSON.stringify(am4AllianceCache)); } catch (e) {}
+                    try { if (typeof am4PublishExeMetrics === 'function') am4PublishExeMetrics(); } catch (ePub) {}
+                    try {
+                        var hudCfg = JSON.parse(localStorage.getItem('am4MasterSuiteConfig') || '{}') || {};
+                        if (am4AllianceCache.perDay > 0) hudCfg._lastAllianceContrib = am4AllianceCache.perDay;
+                        localStorage.setItem('am4MasterSuiteConfig', JSON.stringify(hudCfg));
+                    } catch (eHud) {}
                     am4RenderAllianceMetrics();
                 }
             }
@@ -6147,8 +6739,8 @@ function am4RefreshFinanceMetrics() {
         am4FinanceTimer = setTimeout(am4RefreshFinanceMetrics,
             am4Jitter((Number(AM4_CONFIG.financeRefreshMin) || 15) * 60 * 1000));
     };
-    // Only worth reading while the overlay is actually showing the numbers
-    if (!AM4_CONFIG.overlayEnabled || document.hidden) { reschedule(); return; }
+    // Still read while the window is hidden so the EXE HUD gets cash and contribution.
+    if (!AM4_CONFIG.overlayEnabled) { reschedule(); return; }
     // Quiet hours: don't hit the server overnight
     if (am4InQuietHours()) { am4FinanceTimer = setTimeout(am4RefreshFinanceMetrics, am4QuietRescheduleMs()); return; }
 
@@ -6166,6 +6758,7 @@ function am4RefreshFinanceMetrics() {
             if (parsed) {
                 am4FinanceCache = { income: parsed.income, expenses: parsed.expenses, net: parsed.net, at: Date.now() };
                 try { localStorage.setItem('am4FinanceMetrics', JSON.stringify(am4FinanceCache)); } catch (e) {}
+                try { if (typeof am4PublishExeMetrics === 'function') am4PublishExeMetrics(); } catch (ePub) {}
                 am4RenderFinanceMetrics();
             }
         } catch (err) {
@@ -6553,11 +7146,59 @@ function am4WeightedAveragePrice(list) {
     return value / units;
 }
 
+function am4PublishExeMetrics(extra) {
+    extra = extra || {};
+    var cash = null;
+    var header = document.getElementById('headerAccount');
+    if (header) {
+        var raw = String(header.innerText || '').replace(/[^0-9]/g, '');
+        var n = parseInt(raw, 10);
+        if (isFinite(n) && n > 0) cash = n;
+    }
+    var fuelAvg = null, co2Avg = null;
+    try { fuelAvg = am4WeightedAveragePrice(am4FuelPurchases); } catch (e1) {}
+    try { co2Avg = am4WeightedAveragePrice(am4Co2Purchases); } catch (e2) {}
+    var pack = {
+        cash: cash,
+        flowPerMin: extra.flowPerMin != null ? extra.flowPerMin : null,
+        sessionChange: extra.sessionChange != null ? extra.sessionChange : null,
+        fuelAvg: fuelAvg == null ? null : Math.round(fuelAvg),
+        co2Avg: co2Avg == null ? null : Math.round(co2Avg),
+        alliancePerFlight: (typeof am4AllianceCache !== 'undefined' && am4AllianceCache.perFlight > 0) ? am4AllianceCache.perFlight : null,
+        alliancePerDay: (typeof am4AllianceCache !== 'undefined' && am4AllianceCache.perDay > 0) ? am4AllianceCache.perDay : null,
+        income24: (am4FinanceCache && am4FinanceCache.at > 0) ? am4FinanceCache.income : null,
+        expenses24: (am4FinanceCache && am4FinanceCache.at > 0) ? am4FinanceCache.expenses : null,
+        net24: (am4FinanceCache && am4FinanceCache.at > 0) ? am4FinanceCache.net : null,
+        at: Date.now()
+    };
+    try {
+        var prev = JSON.parse(localStorage.getItem('am4ExeMetrics') || 'null');
+        if (prev && typeof prev === 'object') {
+            if (pack.flowPerMin == null) pack.flowPerMin = prev.flowPerMin;
+            if (pack.sessionChange == null) pack.sessionChange = prev.sessionChange;
+            if (pack.cash == null) pack.cash = prev.cash;
+            if (pack.fuelAvg == null) pack.fuelAvg = prev.fuelAvg;
+            if (pack.co2Avg == null) pack.co2Avg = prev.co2Avg;
+            if (pack.alliancePerFlight == null) pack.alliancePerFlight = prev.alliancePerFlight;
+            if (pack.alliancePerDay == null) pack.alliancePerDay = prev.alliancePerDay;
+            if (pack.income24 == null) pack.income24 = prev.income24;
+            if (pack.expenses24 == null) pack.expenses24 = prev.expenses24;
+            if (pack.net24 == null) pack.net24 = prev.net24;
+        }
+    } catch (ePrev) {}
+    try { localStorage.setItem('am4ExeMetrics', JSON.stringify(pack)); } catch (eSave) {}
+    try {
+        var cfg = JSON.parse(localStorage.getItem('am4MasterSuiteConfig') || '{}') || {};
+        if (pack.cash != null) cfg._lastCash = pack.cash;
+        if (pack.alliancePerDay != null) cfg._lastAllianceContrib = pack.alliancePerDay;
+        localStorage.setItem('am4MasterSuiteConfig', JSON.stringify(cfg));
+    } catch (eCfg) {}
+}
+
 setInterval(function() {
     var overlayBox = document.getElementById('am4FinancialMetricsDashboard');
-    if (!overlayBox || overlayBox.style.display === 'none') return;
     var headerElement = document.getElementById('headerAccount');
-    if (!headerElement) return;
+    if (!headerElement) { am4PublishExeMetrics(); return; }
     var raw = String(headerElement.innerText || '').replace(/[^0-9-]/g,'');
     if (raw === '' || raw === '-') return;
     var currentCash = parseInt(raw, 10);
@@ -6569,6 +7210,7 @@ setInterval(function() {
         lastMonitoredBalance = currentCash;
         am4BaselineCash = currentCash;
         am4LastSampleAt = now;
+        am4PublishExeMetrics({ sessionChange: 0 });
         return;
     }
     var elapsed = now - am4LastSampleAt;
@@ -6623,6 +7265,13 @@ setInterval(function() {
     // Keep the alliance + finance rows populated from the cache between background refreshes
     am4RenderAllianceMetrics();
     am4RenderFinanceMetrics();
+    var flowOut = null;
+    var sessionOut = null;
+    if (typeof msSum !== 'undefined' && msSum >= 30000) {
+        flowOut = Math.round(deltaSum / (msSum / 60000));
+    }
+    if (typeof am4BaselineCash === 'number') sessionOut = currentCash - am4BaselineCash;
+    am4PublishExeMetrics({ flowPerMin: flowOut, sessionChange: sessionOut });
 }, 10000);
 
 //================================================================================
@@ -20338,6 +20987,10 @@ function am4BuildAdvanceJob(job) {
             }
             var gate = am4BuildCanSpend(1500000);
             if (gate) { am4BuildNote(job,'waiting to route: ' + gate); return; }
+            if (am4UltRouteBlacklisted(job.destIcao) || am4UltRouteBlacklisted(job.destId)) {
+                am4BuildSetState(job,'error','destination blacklisted (Ultimate routeBlacklist)');
+                return;
+            }
             return am4FleetFetchRouteConfig(job.planeId, job.destId).then(function (rc) {
                 if (!rc || !rc.hasCreate) { am4BuildSetState(job,'error','route panel not available'); return; }
                 if (rc.distKm && rc.rangeKm && rc.distKm > rc.rangeKm) { am4BuildSetState(job,'error','out of range'); return; }
@@ -24954,8 +25607,14 @@ function am4OpsHubPlannerHtml(results, cfg) {
         "<span style='font-size:10px; color:#64748b; margin-left:8px;'>" + totalRem + " unbuilt good total</span></div>";
 }
 
-function am4OpsHubPlanQueueTop(results, cfg) {
-    if (!results || typeof am4ExpBuildFromResults !== 'function') return;
+function am4OpsHubPlanQueueTop(results, cfg, opt) {
+    opt = opt || {};
+    if (!results || typeof am4ExpBuildFromResults !== 'function') {
+        return { queued: 0, reason: 'no_results_or_api' };
+    }
+    var maxN = Math.max(1, Math.min(20, parseInt(opt.max || 5, 10) || 5));
+    var silent = !!opt.silent;
+    var autoRun = opt.autoRun !== false;
     var picks = [];
     Object.keys(results).forEach(function (hid) {
         var r = results[hid];
@@ -24974,16 +25633,32 @@ function am4OpsHubPlanQueueTop(results, cfg) {
     picks.sort(function (a, b) {
         return (Number(b.preferred) - Number(a.preferred)) || (b.rev - a.rev) || (b.km - a.km);
     });
-    var n = Math.min(5, picks.length);
-    if (!n) { am4ExpSetProg('Planner: no remaining routes to queue.'); return; }
-    if (!confirm('Queue Auto-Build for the top ' + n + ' remaining ★ routes?\n\nDoes not buy until Build Queue Auto-run is ON.')) return;
+    var n = Math.min(maxN, picks.length);
+    if (!n) {
+        if (typeof am4ExpSetProg === 'function') am4ExpSetProg('Planner: no remaining routes to queue.');
+        return { queued: 0, reason: 'none_remaining' };
+    }
+    if (!silent) {
+        if (!confirm('Queue Auto-Build for the top ' + n + ' remaining ★ routes?\n\nDoes not buy until Build Queue Auto-run is ON.')) {
+            return { queued: 0, reason: 'cancelled' };
+        }
+    }
     var i;
     for (i = 0; i < n; i++) {
         var p = picks[i];
         am4ExpBuildFromResults(p.arrId, p.hub, p.y, p.j, p.f, p.cargo);
     }
-    am4ExpSetProg('Planner queued ' + n + ' Auto-Build job(s). Open Build Queue and tick Auto-run to spend.');
-    if (typeof am4LogAction === 'function') am4LogAction('ops', '📋 Hub planner queued ' + n + ' Auto-Build(s)');
+    if (autoRun && typeof am4BuildSetAutoRun === 'function') {
+        am4BuildSetAutoRun(true);
+        var ar = document.getElementById('am4BuildAutoRun');
+        if (ar) ar.checked = true;
+        if (typeof am4BuildTick === 'function') am4BuildTick();
+    }
+    if (typeof am4ExpSetProg === 'function') {
+        am4ExpSetProg('Planner queued ' + n + ' Auto-Build job(s)' + (autoRun ? ' · Auto-run ON' : '') + '.');
+    }
+    if (typeof am4LogAction === 'function') am4LogAction('ops', '📋 Hub planner queued ' + n + ' Auto-Build(s)' + (silent ? ' [auto]' : ''));
+    return { queued: n, reason: 'ok', autoRun: !!autoRun };
 }
 
 function am4OpsTryRouteDelivered(plane, watchItem) {
@@ -24996,6 +25671,8 @@ function am4OpsTryRouteDelivered(plane, watchItem) {
         if (!r || !r.good) return;
         r.good.forEach(function (g) {
             if (g.built || !g.arrId || pick) return;
+            var destLbl = (g.pair || '').split('-').pop() || g.dest || String(g.arrId || '');
+            if (am4UltRouteBlacklisted(destLbl) || am4UltRouteBlacklisted(g.arrId)) return;
             if (!g.preferred && pick) return;
             if (!pick || g.preferred) {
                 pick = { hub: r.hubName, g: g };
@@ -25656,6 +26333,7 @@ function am4OpsStartSchedulers() {
 
 window.AM4Ops = {
     hubPlannerHtml: function (r, c) { return am4OpsHubPlannerHtml(r, c); },
+    hubPlanQueueTop: function (r, c, opt) { return am4OpsHubPlanQueueTop(r || am4ExpResults, c, opt); },
     start: am4OpsStartSchedulers,
     staffTick: function () { return am4OpsStaffForceSoon('manual'); },
     hubTick: function () { return am4OpsHubForceSoon('manual'); }

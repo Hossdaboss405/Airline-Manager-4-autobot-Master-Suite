@@ -1,7 +1,7 @@
 # Airline Manager 4 — Master Suite (HOSS)
 
 Unified Tampermonkey suite for Airline Manager 4 (PC / Android / iPhone browser).  
-Current build: **v2.213** (`AM4 PERFECT MASTER SUITE.js` / `.txt` — same script).
+Current build: **v2.225** (`AM4 PERFECT MASTER SUITE.js` / `.txt` — same script).
 
 ### Auto-update (Tampermonkey)
 Once installed **from this repo’s raw URL** (or any install that keeps the script headers), Tampermonkey can pull new versions automatically:
