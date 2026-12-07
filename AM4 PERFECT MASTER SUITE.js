@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name AM4 MASTER SUITE CROSS-PLATFORM (PC / Android / iPhone) — HOSS
 // @namespace http://tampermonkey.net/am4-hoss-crossplatform
-// @version 2.225
+// @version 2.226
 // @description Unified AM4 suite for PC / Android / iPhone. One install covers all devices.
 // @author HOSS
 // @match *://airlinemanager.com/*
@@ -26,7 +26,7 @@
 (function() {
 'use strict';
 
-var AM4_SUITE_VERSION = '2.225';
+var AM4_SUITE_VERSION = '2.226';
 var AM4_SUITE_EDITION = 'unified'; // one file for PC + Android + iPhone
 
 function am4Ultimate() {
@@ -2211,7 +2211,7 @@ function injectAm4Styles() {
         "#am4LiveAction { min-height:16px; font-size:11px; font-weight:bold; color:#38bdf8; margin:0 0 6px 0; line-height:1.3; }",
 
         // Fallback host when the game navbar is missing / delayed on PC.
-        "#am4PcFallbackShell { position:fixed; left:50%; transform:translateX(-50%); top:8px; z-index:1030;",
+        "#am4PcFallbackShell { position:fixed; left:50%; transform:translateX(-50%); top:8px; z-index:10040;",
         "max-width:calc(100vw - 16px); max-height:40vh; overflow:auto; padding:0; margin:0; }",
         "#am4PcFallbackShell #am4ControlBar { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; margin:0;",
         "padding:6px 10px; border-radius:14px; box-shadow:0 8px 28px rgba(0,0,0,.55); }",
@@ -2241,6 +2241,34 @@ function injectAm4Styles() {
         "html.am4-platform-iphone #am4Dock { bottom:calc(8px + env(safe-area-inset-bottom, 0px)); }"
     ].join("\n");
     document.head.appendChild(style);
+}
+
+function am4BarIsOnScreen(bar) {
+    if (!bar || !document.body.contains(bar)) return false;
+    var node = bar;
+    while (node && node !== document.documentElement) {
+        var style = window.getComputedStyle ? window.getComputedStyle(node) : null;
+        if (style && (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0)) return false;
+        node = node.parentElement;
+    }
+    var box = bar.getBoundingClientRect ? bar.getBoundingClientRect() : null;
+    if (!box || box.width < 80 || box.height < 16) return false;
+    if (box.bottom < 0 || box.right < 0) return false;
+    if (box.top > (window.innerHeight || 800) || box.left > (window.innerWidth || 1200)) return false;
+    return true;
+}
+
+function am4ShowControlsOnScreen() {
+    if (typeof am4IsMobilePlatform === 'function' && am4IsMobilePlatform()) return;
+    var bar = document.getElementById('am4ControlBar');
+    if (!bar || am4BarIsOnScreen(bar)) return;
+    if (bar.closest && bar.closest('#am4PcFallbackShell')) return;
+    var shell = am4GetPcFallbackShell();
+    var host = bar.parentElement;
+    if (!host) return;
+    shell.appendChild(host);
+    try { window.focus(); } catch (eFocus) { /* the visible window may already be in front */ }
+    console.log('[AM4 Bot Log] Controls were off the visible page — showing toggles, Explorer, and Rebuild at the top of the window.');
 }
 
 // Picks the LEFT nav list explicitly. Neither .status-list nor #statusList exists on
@@ -2413,6 +2441,7 @@ function injectToggleControls() {
     }
     console.log("[AM4 Bot Log] Navbar control center interface mounted successfully (" +
         am4ResolvedPlatform() + ").");
+    setTimeout(am4ShowControlsOnScreen, 500);
 }
 
 function am4RemountControlBar() {
@@ -2447,7 +2476,10 @@ function am4StartUiRemountWatcher() {
         // injector is already retrying on its own, and racing it would stack retries
         if (!am4UiEverMounted) return;
         var bar = document.getElementById('am4ControlBar');
-        if (bar && document.body.contains(bar) && document.getElementById('autoDepartCheckbox')) return;
+        if (bar && document.body.contains(bar) && document.getElementById('autoDepartCheckbox')) {
+            am4ShowControlsOnScreen();
+            return;
+        }
 
         // Read the desired state from localStorage, NOT from the DOM. In the case this
         // watcher exists for - AM4 replaced the navbar and took the whole control bar
