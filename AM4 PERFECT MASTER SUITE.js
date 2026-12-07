@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name AM4 MASTER SUITE CROSS-PLATFORM (PC / Android / iPhone) — HOSS
 // @namespace http://tampermonkey.net/am4-hoss-crossplatform
-// @version 2.227
+// @version 2.228
 // @description Unified AM4 suite for PC / Android / iPhone. One install covers all devices.
 // @author HOSS
 // @match *://airlinemanager.com/*
@@ -26,7 +26,7 @@
 (function() {
 'use strict';
 
-var AM4_SUITE_VERSION = '2.227';
+var AM4_SUITE_VERSION = '2.228';
 var AM4_SUITE_EDITION = 'unified'; // one file for PC + Android + iPhone
 
 function am4Ultimate() {
@@ -10943,13 +10943,14 @@ function am4ExpResultsHTML(results, cfg) {
 
     // Click handler runs IN THIS RESULTS TAB (a child window), so its confirm()/alert() are visible
     // right where the user clicks. It calls window.opener.am4ExpBuildRoute (the game tab) to enqueue.
-    var clickScript ="<script>function am4ExpBuildClick(arr,hub,y,j,f,dest,cargo){var o=window.opener;" +
+    var clickScript ="<script>function am4ExpGameTab(){var o=window.opener;if(o&&!o.closed&&o.am4ExpBuildRoute)return o;try{var w=window.open('','am4GameSuite');if(w&&!w.closed&&w.am4ExpBuildRoute)return w;}catch(e){}return null;}" +
+        "function am4ExpBuildClick(arr,hub,y,j,f,dest,cargo){var o=am4ExpGameTab();" +
         "try{hub=decodeURIComponent(hub);dest=decodeURIComponent(dest);}catch(e){}" +
-        "if(!(o&&!o.closed&&o.am4ExpBuildRoute)){alert('Open the game tab (the AM4 suite must be running there), then click Build again.');return;}" +
-        "if(!confirm('Auto-build '+dest+ ' from '+String(hub).split(',')[0]+ '?\\n\\nQueues the full chain: order a named + configured " + String(am4AircraftName()).replace(/'/g, '') + ", then after delivery modify CO2/Speed/Fuel, then create the route.\\n\\nIt runs ONLY when you tick Auto-run in the game tab Build Queue.\\n\\nQueue it now?')){return;}" +
-        "try{o.am4ExpBuildRoute(arr,hub,y,j,f,!!cargo);}catch(e){alert('Build failed: '+e);return;}try{o.focus();}catch(e){}" +
+        "if(!confirm('Auto-build '+dest+ ' from '+String(hub).split(',')[0]+ '?\\n\\nQueues the full chain: order a named + configured " + String(am4AircraftName()).replace(/'/g, '') + ", then after delivery modify CO2/Speed/Fuel, then create the route.\\n\\nBuild starts now.\\n\\nQueue it now?')){return;}" +
+        "if(o){try{o.am4ExpBuildRoute(arr,hub,y,j,f,!!cargo);if(o.am4ExpStartBuildRun)o.am4ExpStartBuildRun();}catch(e){alert('Build failed: '+e);return;}try{o.focus();}catch(e){}}" +
+        "else{try{localStorage.setItem('am4ExpBuildRequest', JSON.stringify({arr:arr,hub:hub,y:y,j:j,f:f,cargo:!!cargo,at:Date.now()}));}catch(e2){alert('Build could not reach the game tab.');return;}}" +
         "setTimeout(am4RenderBQ,300);setTimeout(am4RenderBQ,1200);setTimeout(am4RenderBQ,3000);" +
-        "alert('Queued '+dest+ '. Now switch to the game tab, open the Build Queue button, and tick Auto-run to start.');}" +
+        "alert('Queued '+dest+ ' and started the Build Queue.');}" +
         // Live build-queue status per route: reads window.opener.AM4Build.queue() and fills each
         // row's .am4-bq span with "🏗 ordered/building/routing (×N)" so a queued order shows up
         // right in the results, matched by hub+destination. Refreshes on load + every 3s.
@@ -11130,6 +11131,7 @@ function am4ExpBuildFromResults(arrId, hubName, cy, cj, cf, cargoFlag) {
             job.e = e; job.b = b; job.f = f; job.cargo = false;
         }
         am4BuildEnqueue(job);
+        am4ExpStartBuildRun();
         var qp = am4BuildQueuePanel();
         if (qp) qp.style.display = 'block';
         am4BuildRenderQueue();
@@ -11145,6 +11147,21 @@ function am4ExpBuildFromResults(arrId, hubName, cy, cj, cf, cargoFlag) {
 }
 // Exposed as a plain window global so the results-tab child window can call window.opener.am4ExpBuildRoute
 window.am4ExpBuildRoute = am4ExpBuildFromResults;
+function am4ExpStartBuildRun() {
+    if (typeof am4BuildSetAutoRun === 'function') am4BuildSetAutoRun(true);
+    var ar = document.getElementById('am4BuildAutoRun');
+    if (ar) ar.checked = true;
+    console.log('[AM4 Bot Log] Explorer Build started the Build Queue Auto-run.');
+    if (typeof am4BuildTick === 'function') setTimeout(function () { am4BuildTick(true); }, 400);
+}
+window.am4ExpStartBuildRun = am4ExpStartBuildRun;
+window.addEventListener('storage', function (ev) {
+    if (!ev || ev.key !== 'am4ExpBuildRequest' || !ev.newValue) return;
+    var req = null;
+    try { req = JSON.parse(ev.newValue); } catch (eReq) { return; }
+    if (!req || !req.arr) return;
+    am4ExpBuildFromResults(req.arr, req.hub || '', req.y, req.j, req.f, !!req.cargo);
+});
 
 if (window.AM4Explorer) {
     window.AM4Explorer.resultsHTML = am4ExpResultsHTML;
