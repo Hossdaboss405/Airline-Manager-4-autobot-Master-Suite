@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name AM4 MASTER SUITE CROSS-PLATFORM (PC / Android / iPhone) — HOSS
 // @namespace http://tampermonkey.net/am4-hoss-crossplatform
-// @version 2.228
+// @version 2.229
 // @description Unified AM4 suite for PC / Android / iPhone. One install covers all devices.
 // @author HOSS
 // @match *://airlinemanager.com/*
@@ -26,7 +26,7 @@
 (function() {
 'use strict';
 
-var AM4_SUITE_VERSION = '2.228';
+var AM4_SUITE_VERSION = '2.229';
 var AM4_SUITE_EDITION = 'unified'; // one file for PC + Android + iPhone
 
 function am4Ultimate() {
@@ -16482,6 +16482,12 @@ function am4RteStop(msg, level) {
     am4RteGo('IDLE', msg || 'stopped');
     if (am4Rte.timer) { clearTimeout(am4Rte.timer); am4Rte.timer = null; }
     if (level === 'error') am4RteLog(msg,'error');
+    // Research had the queues paused. Resume as soon as it is idle again.
+    setTimeout(function () {
+        try { if (typeof am4BuildAutoRun === 'function' && am4BuildAutoRun() && typeof am4BuildTick === 'function') am4BuildTick(true); } catch (eB) { /* ignore */ }
+        try { if (typeof am4RbAutoRun === 'function' && am4RbAutoRun() && typeof am4RbTick === 'function') am4RbTick(true); } catch (eR) { /* ignore */ }
+        try { if (typeof am4FleetPrepCreateTick === 'function') am4FleetPrepCreateTick(); } catch (eP) { /* ignore */ }
+    }, 400);
 }
 
 function am4RteReject(reason) {
@@ -17989,7 +17995,9 @@ function am4FleetPrepCreateTick() {
     }
 
     if (typeof am4CanMutate === 'function' && !am4CanMutate()) return;
-    if (typeof am4SuiteResearchBusy === 'function' && am4SuiteResearchBusy()) return;
+    // Details left open on WAIT_RESEARCH is not an active route create.
+    if (typeof am4SuiteQueueHeldByResearch === 'function' ? am4SuiteQueueHeldByResearch()
+        : (typeof am4SuiteResearchBusy === 'function' && am4SuiteResearchBusy())) return;
 
     am4FleetPrepBusy = true;
     am4FleetSetRouteMsg('Prep queue: checking ' + q.length + ' job(s)…','#38bdf8');
@@ -18354,6 +18362,15 @@ function am4SuiteResearchBlockingModify() {
     try {
         if (!am4SuiteResearchBusy()) return false;
         return am4Rte.state !== 'WAIT_RESEARCH';
+    } catch (e) { return false; }
+}
+
+// Auto-run queues may continue while Details is merely waiting for a Research click.
+// They pause only while Research is filling, searching, or creating a route.
+function am4SuiteQueueHeldByResearch() {
+    try {
+        if (typeof am4SuiteResearchBlockingModify === 'function') return am4SuiteResearchBlockingModify();
+        return typeof am4SuiteResearchBusy === 'function' && am4SuiteResearchBusy();
     } catch (e) { return false; }
 }
 
@@ -21123,6 +21140,15 @@ function am4BuildRunStep(job, errLabel) {
                 return;
             }
             if (!am4BuildAutoRun()) return;
+            // A finished seat/mod timer must route now. Waiting for the next heartbeat
+            // left the job sitting on the manual ▶ button.
+            if (job.state === 'route' && job.state !== stateBefore) {
+                setTimeout(function () {
+                    if (am4BuildBusy || !am4BuildAutoRun()) return;
+                    if (typeof am4SuiteQueueHeldByResearch === 'function' && am4SuiteQueueHeldByResearch()) return;
+                    am4BuildRunStep(job, 'after-modify');
+                }, 400);
+            }
             // Backlog drain: run the next step SOON (~8 s) instead of waiting the full 2-min heartbeat -
             // that is what lets a 100-plane pile clear in reasonable time. The fast tick prefers
             // ACTIONABLE jobs (order/modify/route), which always make progress.
@@ -21164,7 +21190,8 @@ function am4BuildTick(preferActionable) {
         am4BuildSweepRoutedJobs();
     }
     if (am4BuildBusy || !am4BuildAutoRun()) return;
-    if (typeof am4SuiteResearchBusy === 'function' && am4SuiteResearchBusy()) return;
+    if (typeof am4SuiteQueueHeldByResearch === 'function' ? am4SuiteQueueHeldByResearch()
+        : (typeof am4SuiteResearchBusy === 'function' && am4SuiteResearchBusy())) return;
     var ready = am4BuildQueue.filter(am4BuildJobReady);
     if (!ready.length) return;
     // Fast-drain (preferActionable) = order/modify/route first. Slow ticks alternate so
@@ -23416,7 +23443,13 @@ function am4RbJobReady(job) {
         if (job.etaAt && Date.now() < (job.etaAt + 20000)) return false;
         return (Date.now() - (job.updatedAt || 0)) >= AM4_RB_BASE_POLL_MS;
     }
-    if (job.state === 'awaiting_config') return (Date.now() - (job.updatedAt || 0)) >= AM4_RB_CONFIG_POLL_MS;
+    if (job.state === 'awaiting_config') {
+        // Once the fleet list says the modify timer is done, do not wait out the
+        // 5-minute poll. The next steps (route, then verify) must start on their own.
+        var cfgSt = String(job._sweepStatus || job.lastFleetStatus || '');
+        if (/Parked|Grounded/i.test(cfgSt) && !/Maintenance/i.test(cfgSt)) return true;
+        return (Date.now() - (job.updatedAt || 0)) >= AM4_RB_CONFIG_POLL_MS;
+    }
     return true;
 }
 function am4RbActionable(state) { return AM4_RB_ACTIONABLE.indexOf(state) !== -1; }
@@ -23503,6 +23536,14 @@ function am4RbRunStep(job, label) {
         .then(function () {
             clearTimeout(safety); release(); am4RbRenderQueue();
             if (!am4RbAutoRun() || am4RbBreaker.trippedAt) return;
+            // Seat/mod timer finished: create the route, then verify, without a manual ▶.
+            if (job.state !== before && (job.state === 'routing' || job.state === 'verifying')) {
+                setTimeout(function () {
+                    if (am4RbBusy || !am4RbAutoRun() || am4RbBreaker.trippedAt) return;
+                    if (typeof am4SuiteQueueHeldByResearch === 'function' && am4SuiteQueueHeldByResearch()) return;
+                    am4RbRunStep(job, 'after-config');
+                }, 400);
+            }
             // v1.30 lesson: a progress-gated fast lane starves behind a run of polls that
             // legitimately make no progress, so actionable work gets its own preference.
             var progressed = (job.state !== before);
@@ -23523,7 +23564,8 @@ function am4RbTick(preferActionable) {
     am4RbPruneDone();
     am4RbRenderQueue();
     if (am4RbBusy || !am4RbAutoRun() || am4RbBreaker.trippedAt) return;
-    if (typeof am4SuiteResearchBusy === 'function' && am4SuiteResearchBusy()) return;
+    if (typeof am4SuiteQueueHeldByResearch === 'function' ? am4SuiteQueueHeldByResearch()
+        : (typeof am4SuiteResearchBusy === 'function' && am4SuiteResearchBusy())) return;
     am4RbSweepAnnotate().then(function () {
         if (am4RbBusy || !am4RbAutoRun() || am4RbBreaker.trippedAt) return;
         var ready = am4RbQueue.filter(am4RbJobReady);
