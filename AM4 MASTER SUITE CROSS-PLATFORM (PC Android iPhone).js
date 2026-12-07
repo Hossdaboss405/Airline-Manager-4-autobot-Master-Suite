@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name AM4 MASTER SUITE CROSS-PLATFORM (PC / Android / iPhone) — HOSS
 // @namespace http://tampermonkey.net/am4-hoss-crossplatform
-// @version 2.226
+// @version 2.227
 // @description Unified AM4 suite for PC / Android / iPhone. One install covers all devices.
 // @author HOSS
 // @match *://airlinemanager.com/*
@@ -26,7 +26,7 @@
 (function() {
 'use strict';
 
-var AM4_SUITE_VERSION = '2.226';
+var AM4_SUITE_VERSION = '2.227';
 var AM4_SUITE_EDITION = 'unified'; // one file for PC + Android + iPhone
 
 function am4Ultimate() {
@@ -2313,7 +2313,9 @@ function am4GetControlMountTarget() {
     }
     var orphan = document.getElementById('am4MobileShell');
     if (orphan && orphan.parentElement) orphan.parentElement.removeChild(orphan);
-    return am4FindNavbarTarget();
+    // The game menu often clips extra items, so the toggles, Explorer, and Rebuild
+    // live in a bar fixed to the top of the window.
+    return am4GetPcFallbackShell();
 }
 
 function injectToggleControls() {
