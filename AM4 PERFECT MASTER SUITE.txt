@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name AM4 MASTER SUITE CROSS-PLATFORM (PC / Android / iPhone) — HOSS
 // @namespace http://tampermonkey.net/am4-hoss-crossplatform
-// @version 2.229
+// @version 2.230
 // @description Unified AM4 suite for PC / Android / iPhone. One install covers all devices.
 // @author HOSS
 // @match *://airlinemanager.com/*
@@ -26,7 +26,7 @@
 (function() {
 'use strict';
 
-var AM4_SUITE_VERSION = '2.229';
+var AM4_SUITE_VERSION = '2.230';
 var AM4_SUITE_EDITION = 'unified'; // one file for PC + Android + iPhone
 
 function am4Ultimate() {
@@ -23026,15 +23026,25 @@ function am4RbAdvance(job) {
                 return;
             }
             // A running modification shows as "Maintenance". "Routed" means no timer is
-            // running: the modify was never booked, or the plane is back on its old route.
-            if (row && /Routed/i.test(row.status || '') && !/Maintenance/i.test(row.status || '') &&
-                since > 3 * 60 * 1000) {
-                job.grounded = false;
-                job.configStartedAt = 0;
-                am4RbSetState(job,'awaiting_base',
-                    'the game shows ' + job.reg + ' as "' + row.status + '", not in Maintenance — the modification is not running',
-                    'grounding it again at ' + (job.hubIcao || 'its hub') + ', then re-sending the seats + mods');
-                return;
+            // running: the modify was never booked, or the plane is back on a route.
+            // Do not sit on the config timer in that case. If the new route is already
+            // live, verify it. Otherwise ground the plane again and resend the seats.
+            if (row && /Routed/i.test(row.status || '') && !/Maintenance/i.test(row.status || '')) {
+                return am4RbFetchGroundRouteId(job.aircraftId).then(function (liveRouteId) {
+                    if (liveRouteId && job.groundRouteId && String(liveRouteId) !== String(job.groundRouteId)) {
+                        job.newRouteId = String(liveRouteId);
+                        job.grounded = false;
+                        am4RbSetState(job,'verifying',
+                            job.reg + ' is already routed and the route id changed — confirming the new route',
+                            'confirming with the game that the aircraft is really routed');
+                        return;
+                    }
+                    job.grounded = false;
+                    job.configStartedAt = 0;
+                    am4RbSetState(job,'awaiting_base',
+                        'the game shows ' + job.reg + ' as "' + row.status + '", not in Maintenance — the modification is not running',
+                        'grounding it again at ' + (job.hubIcao || 'its hub') + ', then re-sending the seats + mods');
+                });
             }
             if (!/Parked|Grounded/i.test(row.status)) {
                 var longWait = since > 2 * 3600 * 1000;
@@ -23128,6 +23138,24 @@ function am4RbAdvance(job) {
         return am4RbJobFleetRow(job).then(function (row) {
             if (!row) { am4RbTransient(job,'the aircraft is not in the fleet list'); return; }
             if (!/Parked|Grounded/i.test(row.status)) {
+                if (/Routed/i.test(row.status || '') && !/Maintenance/i.test(row.status || '')) {
+                    return am4RbFetchGroundRouteId(job.aircraftId).then(function (liveRouteId) {
+                        if (liveRouteId && job.groundRouteId && String(liveRouteId) !== String(job.groundRouteId)) {
+                            job.newRouteId = String(liveRouteId);
+                            job.grounded = false;
+                            am4RbSetState(job,'verifying',
+                                job.reg + ' is already on a new route — confirming it',
+                                'confirming with the game that the aircraft is really routed');
+                            return;
+                        }
+                        job.grounded = false;
+                        job.configStartedAt = 0;
+                        am4RbSetState(job,'awaiting_base',
+                            'the game lists ' + job.reg + ' as "' + row.status +
+                            '", so the new route was not created and no modification is running',
+                            'grounding it again at ' + (job.hubIcao || 'its hub') + ', then re-sending the seats + mods');
+                    });
+                }
                 am4RbSetState(job,'awaiting_config',
                     'the game still lists ' + job.reg + ' as "' + row.status +
                     '", and it refuses to create a route in that state',
@@ -23448,6 +23476,9 @@ function am4RbJobReady(job) {
         // 5-minute poll. The next steps (route, then verify) must start on their own.
         var cfgSt = String(job._sweepStatus || job.lastFleetStatus || '');
         if (/Parked|Grounded/i.test(cfgSt) && !/Maintenance/i.test(cfgSt)) return true;
+        // Routed with no Maintenance means the modify is not running. Check it now
+        // instead of leaving the plane on the wrong route until the 5-minute poll.
+        if (/Routed/i.test(cfgSt) && !/Maintenance/i.test(cfgSt)) return true;
         return (Date.now() - (job.updatedAt || 0)) >= AM4_RB_CONFIG_POLL_MS;
     }
     return true;
