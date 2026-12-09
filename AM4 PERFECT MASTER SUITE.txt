@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name AM4 MASTER SUITE CROSS-PLATFORM (PC / Android / iPhone) — HOSS
 // @namespace http://tampermonkey.net/am4-hoss-crossplatform
-// @version 2.233
+// @version 2.234
 // @description Unified AM4 suite for PC / Android / iPhone. One install covers all devices.
 // @author HOSS
 // @match *://airlinemanager.com/*
@@ -26,7 +26,7 @@
 (function() {
 'use strict';
 
-var AM4_SUITE_VERSION = '2.233';
+var AM4_SUITE_VERSION = '2.234';
 var AM4_SUITE_EDITION = 'unified'; // one file for PC + Android + iPhone
 
 function am4Ultimate() {
@@ -3386,22 +3386,22 @@ function am4FetchConsumablePanel(key, cb) {
 }
 
 // Fill a tank up to AM4_DEPART_LOW_STOCK (or full room), ignoring the normal $/lb
-// limit. Unreadable stock still buys free room (negative CO2 often fails older parsers).
-// Multiple passes cover deep negative debt where one remCapacity buy is not enough.
+// limit. Deep negative CO2 debt needs several remCapacity buys (room does not shrink
+// until Holding is positive). Keep buying while stock < 1M and room > 0.
 function am4FillLowTank(key, runID, done) {
     var spec = AM4_CONSUMABLES[key];
     var pass = 0;
     var step = function () {
         if (runID !== am4DepartRunID) return;
-        if (++pass > 12) {
-            console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ': stop after 12 fill passes.');
+        if (++pass > 24) {
+            console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ': stop after 24 fill passes.');
             done();
             return;
         }
         am4FetchConsumablePanel(key, function (panel) {
             if (runID !== am4DepartRunID) return;
             if (!panel) {
-                console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ': tank page did not load — departing without a top-up.');
+                console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ': tank page did not load.');
                 done();
                 return;
             }
@@ -3419,7 +3419,7 @@ function am4FillLowTank(key, runID, done) {
                 return;
             } else if (panel.capacity <= 0) {
                 console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' is ' + stockText +
-                    ' (under 1,000,000) but free room is 0 — cannot buy until the tank page shows room.');
+                    ' (under 1,000,000) but free room is 0 — cannot buy more this pass.');
                 done();
                 return;
             }
@@ -3451,8 +3451,6 @@ function am4FillLowTank(key, runID, done) {
                 done();
                 return;
             }
-            var beforeFree = panel.capacity;
-            var beforeStock = panel.stock;
             console.log('[AM4 Bot Log] Pre-depart filling ' + spec.label + ' — in tank ' +
                 stockText + ' is under 1,000,000. Buying ' + amount.toLocaleString() +
                 ' at $' + panel.price + ' regardless of the price limit.');
@@ -3472,34 +3470,49 @@ function am4FillLowTank(key, runID, done) {
                 if (typeof am4RefreshOverlayBuyRows === 'function') am4RefreshOverlayBuyRows();
                 setTimeout(function () {
                     if (runID !== am4DepartRunID) return;
-                    am4FetchConsumablePanel(key, function (again) {
-                        if (!again) { done(); return; }
-                        if (again.stock != null && again.stock >= AM4_DEPART_LOW_STOCK) { done(); return; }
-                        if (again.capacity <= 0) {
-                            console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' tank full at ' +
-                                (again.stock == null ? 'unreadable' : again.stock.toLocaleString()) +
-                                ' (still under 1,000,000 if debt remains — will recheck between batches).');
-                            done();
-                            return;
-                        }
-                        // Keep buying while room shrinks or stock climbs (negative → less negative).
-                        if (again.capacity < beforeFree - 1000) { step(); return; }
-                        if (again.stock != null && beforeStock != null && again.stock > beforeStock + 1000) {
-                            step();
-                            return;
-                        }
-                        // Unreadable before, room still open — try another pass.
-                        if (again.stock == null && again.capacity > 0 && pass < 4) { step(); return; }
-                        console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' is still ' +
-                            (again.stock == null ? 'unreadable' : again.stock.toLocaleString()) +
-                            ' after the purchase. Not buying the same tank again this pass.');
-                        done();
-                    });
+                    // Always re-check: negative debt keeps remCapacity maxed until Holding > 0.
+                    step();
                 }, 700);
             });
         });
     };
     step();
+}
+
+// Fail closed: Depart All must not run while fuel or CO2 Holding is under 1M
+// (negative CO2 → 0 alliance contribution on those flights).
+function am4VerifyDepartTanks(runID, done) {
+    var report = function (fuel, co2) {
+        if (runID !== am4DepartRunID) return;
+        var fuelOk = fuel && fuel.stock != null && fuel.stock >= AM4_DEPART_LOW_STOCK;
+        var co2Ok = co2 && co2.stock != null && co2.stock >= AM4_DEPART_LOW_STOCK;
+        if (fuelOk && co2Ok) {
+            console.log('[AM4 Bot Log] Depart tank gate OK — fuel ' +
+                fuel.stock.toLocaleString() + ', CO2 ' + co2.stock.toLocaleString() +
+                ' (both ≥ 1,000,000).');
+            done(true, null);
+            return;
+        }
+        var bits = [];
+        if (!fuel || fuel.stock == null) bits.push('fuel unreadable');
+        else if (fuel.stock < AM4_DEPART_LOW_STOCK) {
+            bits.push('fuel ' + fuel.stock.toLocaleString() + ' < 1,000,000');
+        }
+        if (!co2 || co2.stock == null) bits.push('CO2 unreadable');
+        else if (co2.stock < AM4_DEPART_LOW_STOCK) {
+            bits.push('CO2 ' + co2.stock.toLocaleString() + ' < 1,000,000');
+        }
+        var why = bits.join('; ');
+        console.log('[AM4 Bot Log] Depart tank gate BLOCKED — ' + why +
+            '. Not departing (negative/low CO2 = 0 alliance contribution).');
+        done(false, why);
+    };
+    am4FetchConsumablePanel('fuel', function (fuel) {
+        if (runID !== am4DepartRunID) return;
+        am4FetchConsumablePanel('co2', function (co2) {
+            report(fuel, co2);
+        });
+    });
 }
 
 function am4PreDepartFillTanks(runID, done) {
@@ -3762,7 +3775,7 @@ function executeDepartAllAction(batchIndex, runID, emptyRetryFlag) {
         });
     };
 
-    var afterTanks = function () {
+    var afterGate = function () {
         if (runID !== am4DepartRunID) return;
         if (AM4_CONFIG.departSetCostIndex === false) {
             fireDepartBatch();
@@ -3777,7 +3790,20 @@ function executeDepartAllAction(batchIndex, runID, emptyRetryFlag) {
     };
 
     console.log('[AM4 Bot Log] Depart batch ' + (batch + 1) + ': checking fuel/CO2, then RCI on all landed, then Depart All.');
-    am4PreDepartFillTanks(runID, afterTanks);
+    am4PreDepartFillTanks(runID, function () {
+        if (runID !== am4DepartRunID) return;
+        am4VerifyDepartTanks(runID, function (ok, why) {
+            if (runID !== am4DepartRunID) return;
+            if (!ok) {
+                am4SetStatus('depart', { state: 'waiting', note: 'blocked: ' + (why || 'fuel/CO2 under 1,000,000') });
+                am4ShowLiveAction('⛔ Depart blocked — fuel/CO2 under 1M', '#ef4444');
+                stop('Departure blocked until fuel and CO2 are both ≥ 1,000,000 (' +
+                    (why || 'tank check failed') + ').');
+                return;
+            }
+            afterGate();
+        });
+    });
 }
 
 // marketing_new.php?type=<category>&c=<strength 1-4>&mode=do&d=<duration 1-6>
