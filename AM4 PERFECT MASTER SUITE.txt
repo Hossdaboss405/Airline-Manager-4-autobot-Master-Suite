@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name AM4 MASTER SUITE CROSS-PLATFORM (PC / Android / iPhone) — HOSS
 // @namespace http://tampermonkey.net/am4-hoss-crossplatform
-// @version 2.234
+// @version 2.235
 // @description Unified AM4 suite for PC / Android / iPhone. One install covers all devices.
 // @author HOSS
 // @match *://airlinemanager.com/*
@@ -26,7 +26,7 @@
 (function() {
 'use strict';
 
-var AM4_SUITE_VERSION = '2.234';
+var AM4_SUITE_VERSION = '2.235';
 var AM4_SUITE_EDITION = 'unified'; // one file for PC + Android + iPhone
 
 function am4Ultimate() {
@@ -3385,12 +3385,12 @@ function am4FetchConsumablePanel(key, cb) {
     req.send();
 }
 
-// Fill a tank up to AM4_DEPART_LOW_STOCK (or full room), ignoring the normal $/lb
-// limit. Deep negative CO2 debt needs several remCapacity buys (room does not shrink
-// until Holding is positive). Keep buying while stock < 1M and room > 0.
+// If Holding is under 1,000,000, buy MAX free room every pass until the tank is
+// full (room 0). Deep negative debt needs several max buys before room shrinks.
 function am4FillLowTank(key, runID, done) {
     var spec = AM4_CONSUMABLES[key];
     var pass = 0;
+    var fillToMax = false; // latched once we see stock < 1M — keep buying until room 0
     var step = function () {
         if (runID !== am4DepartRunID) return;
         if (++pass > 24) {
@@ -3410,31 +3410,28 @@ function am4FillLowTank(key, runID, done) {
                 ' | room ' + panel.capacity.toLocaleString() + ' | $' + panel.price +
                 (panel.stockHow ? (' via ' + panel.stockHow) : '') +
                 ' (price limit ignored when under 1,000,000).');
-            if (panel.stock == null) {
-                if (panel.snippet) console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' page text: ' + panel.snippet);
-                if (panel.capacity <= 0) { done(); return; }
-                // Fall through and buy free room — unread is often a negative display.
-            } else if (panel.stock >= AM4_DEPART_LOW_STOCK) {
+            if (panel.stock != null && panel.stock < AM4_DEPART_LOW_STOCK) fillToMax = true;
+            if (panel.stock == null && panel.capacity > 0) fillToMax = true;
+            if (!fillToMax) {
                 done();
                 return;
-            } else if (panel.capacity <= 0) {
-                console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' is ' + stockText +
-                    ' (under 1,000,000) but free room is 0 — cannot buy more this pass.');
+            }
+            if (panel.capacity <= 0) {
+                console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' filled to max — in tank ' +
+                    stockText + ' | room 0.');
                 done();
                 return;
+            }
+            if (panel.stock == null && panel.snippet) {
+                console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' page text: ' + panel.snippet);
             }
             if (!am4CanMutate()) {
                 console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' top-up skipped: another tab is the acting tab.');
                 done();
                 return;
             }
-            // Prefer enough to reach 1M when stock is known (incl. negative debt);
-            // never exceed the panel's free room or the game rejects the buy.
+            // Always buy the full free room (tank max), never a 1M partial.
             var amount = panel.capacity;
-            if (panel.stock != null && isFinite(panel.stock)) {
-                var need = AM4_DEPART_LOW_STOCK - panel.stock;
-                if (need > 0 && need < amount) amount = need;
-            }
             var reserve = Number(AM4_CONFIG.cashReserve) || 0;
             var available = getBankBalance() - reserve;
             if (!(available > 0)) {
@@ -3451,10 +3448,10 @@ function am4FillLowTank(key, runID, done) {
                 done();
                 return;
             }
-            console.log('[AM4 Bot Log] Pre-depart filling ' + spec.label + ' — in tank ' +
-                stockText + ' is under 1,000,000. Buying ' + amount.toLocaleString() +
-                ' at $' + panel.price + ' regardless of the price limit.');
-            am4LogAction('buyer', (spec.label === 'Fuel' ? '⛽' : '🌱') + ' Pre-depart fill ' +
+            console.log('[AM4 Bot Log] Pre-depart filling ' + spec.label + ' to MAX — in tank ' +
+                stockText + ' under 1,000,000. Buying full room ' + amount.toLocaleString() +
+                ' at $' + panel.price + ' (price limit ignored).');
+            am4LogAction('buyer', (spec.label === 'Fuel' ? '⛽' : '🌱') + ' Pre-depart max-fill ' +
                 amount.toLocaleString() + ' ' + spec.label + ' (~$' + cost.toLocaleString() + ' @ $' + panel.price + ')');
             spec.buy(amount, function (body) {
                 if (runID !== am4DepartRunID) return;
