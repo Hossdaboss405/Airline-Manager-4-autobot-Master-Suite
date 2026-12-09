@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name AM4 MASTER SUITE CROSS-PLATFORM (PC / Android / iPhone) — HOSS
 // @namespace http://tampermonkey.net/am4-hoss-crossplatform
-// @version 2.230
+// @version 2.233
 // @description Unified AM4 suite for PC / Android / iPhone. One install covers all devices.
 // @author HOSS
 // @match *://airlinemanager.com/*
@@ -26,7 +26,7 @@
 (function() {
 'use strict';
 
-var AM4_SUITE_VERSION = '2.230';
+var AM4_SUITE_VERSION = '2.233';
 var AM4_SUITE_EDITION = 'unified'; // one file for PC + Android + iPhone
 
 function am4Ultimate() {
@@ -3109,6 +3109,17 @@ function am4DepartCiAlreadySet(fleetId, target) {
     return Number(mem[String(fleetId)]) === Number(target);
 }
 
+// Stale am4DepartCiDone used to skip landed planes whose game slider was still 200
+// after Rebuild/routing. Wipe memory whenever the suite loads so every restart
+// re-reads the live slider; mid-cycle we also stop trusting memory alone.
+function am4ClearDepartCiMemory(reason) {
+    try {
+        localStorage.removeItem(AM4_DEPART_CI_DONE_KEY);
+        if (reason) console.log('[AM4 Bot Log] Cleared cost-index memory (' + reason + ').');
+    } catch (eClear) { /* ignore */ }
+}
+am4ClearDepartCiMemory('suite start v' + AM4_SUITE_VERSION);
+
 function am4ReadCostSliderValue() {
     var el = document.getElementById('costSlider');
     if (!el) return null;
@@ -3187,28 +3198,19 @@ function am4PreDepartSetCostIndex(onDone) {
         done({ set: 0, checked: 0 });
         return;
     }
-    var pending = [];
-    var skipped = 0;
-    ids.forEach(function (fleetId) {
-        if (am4DepartCiAlreadySet(fleetId, am4DepartCiTarget(fleetId))) skipped++;
-        else pending.push(fleetId);
-    });
-    if (!pending.length) {
-        console.log('[AM4 Bot Log] Pre-depart cost index: ' + skipped +
-            ' plane(s) already set — leaving them alone.');
-        done({ set: 0, same: skipped, skipped: skipped, checked: ids.length });
-        return;
-    }
+    // Always open every landed plane and read the live slider. Memory alone was
+    // leaving fleets at Rebuild's endCostIndex 200 while am4DepartCiDone claimed 107.
+    var pending = ids.slice();
     var i = 0, setN = 0, same = 0, failed = 0;
-    console.log('[AM4 Bot Log] Pre-depart cost index: ' + pending.length +
-        ' new plane(s); ' + skipped + ' already set and skipped.');
+    console.log('[AM4 Bot Log] Pre-depart cost index: verifying ' + pending.length +
+        ' landed plane(s) against target (live slider, not memory).');
     (function next() {
         if (i >= pending.length) {
-            var note = '🎚 Pre-depart cost index: set ' + setN + ' once, already stored ' +
-                (skipped + same) + ', failed ' + failed + ' / ' + ids.length;
+            var note = '🎚 Pre-depart cost index: set ' + setN + ', already correct ' +
+                same + ', failed ' + failed + ' / ' + ids.length;
             console.log('[AM4 Bot Log] ' + note);
             if (typeof am4LogAction === 'function') am4LogAction('depart', note);
-            done({ set: setN, same: same + skipped, failed: failed, skipped: skipped, checked: ids.length });
+            done({ set: setN, same: same, failed: failed, skipped: 0, checked: ids.length });
             return;
         }
         var fleetId = pending[i++];
@@ -3255,7 +3257,8 @@ var AM4_DEPART_LOW_STOCK = 1000000;
 
 function am4ParseQtyText(raw) {
     var s = String(raw || '').replace(/,/g, '').trim();
-    var m = s.match(/(\d+(?:\.\d+)?)\s*([kmb])?/i);
+    // Leading minus: over-departed CO2/fuel shows as negative (e.g. -40M).
+    var m = s.match(/(-?\d+(?:\.\d+)?)\s*([kmb])?/i);
     if (!m) return null;
     var n = parseFloat(m[1]);
     if (!isFinite(n)) return null;
@@ -3269,19 +3272,26 @@ function am4ParseQtyText(raw) {
 function am4ReadHeaderTank(kind) {
     var needle = kind === 'fuel' ? 'fuel.php' : 'co2.php';
     var nodes = document.querySelectorAll('[onclick*="' + needle + '"], a[href*="' + needle + '"]');
-    var best = null;
+    var bestPos = null;
+    var bestNeg = null;
     for (var i = 0; i < nodes.length; i++) {
         var node = nodes[i];
         if (node.closest && node.closest('#fuelMain, #co2Main, #popup, #am4SettingsPanel')) continue;
         var text = (node.innerText || node.textContent || '').replace(/\s+/g, ' ');
-        var bits = text.match(/\d[\d,]*(?:\.\d+)?\s*[kmb]?/ig) || [];
+        // Include leading minus — over-depart CO2 shows negative in the header.
+        var bits = text.match(/-?\d[\d,]*(?:\.\d+)?\s*[kmb]?/ig) || [];
         for (var j = 0; j < bits.length; j++) {
             var n = am4ParseQtyText(bits[j]);
-            if (n == null || n < 0 || n > 1e12) continue;
-            if (best == null || n > best) best = n;
+            if (n == null || !isFinite(n) || Math.abs(n) > 1e12) continue;
+            if (n < 0) {
+                if (bestNeg == null || n < bestNeg) bestNeg = n;
+            } else if (bestPos == null || n > bestPos) {
+                bestPos = n;
+            }
         }
     }
-    return best;
+    // Prefer a negative reading when present (real debt); else largest positive.
+    return bestNeg != null ? bestNeg : bestPos;
 }
 
 function am4ReadTankStock(html, spec, freeCapacity) {
@@ -3289,32 +3299,62 @@ function am4ReadTankStock(html, spec, freeCapacity) {
     sandbox.innerHTML = html || '';
     var root = sandbox.querySelector('#' + spec.rootId) || sandbox;
     var text = String(root.textContent || '').replace(/\s+/g, ' ');
-    var ids = ['tankAmount', 'inTank', 'currentAmount', 'tankNow', 'haveAmount', 'curCapacity'];
+    var kind = spec.url.indexOf('co2') === 0 ? 'co2' : 'fuel';
+    // Live fuel/co2.php text looks like:
+    //   Capacity2,337,127 / 41,899,000 Lbs … Holding39,561,873 Lbs
+    // Capacity A/B = free room / tank max — NOT stock/max. Holding = stock.
+    var holding = text.match(/\bholding\s*(-?[\d][\d,]*(?:\.\d+)?\s*[kmb]?)/i);
+    if (holding) {
+        var holdN = am4ParseQtyText(holding[1]);
+        if (holdN != null) return { stock: holdN, how: 'holding' };
+    }
+    var labeled = text.match(/(?:currently\s+in\s+tank|in\s+your\s+tank|in\s+tank|your\s+tank)\s*[:\-]?\s*(-?[\d][\d,]*(?:\.\d+)?\s*[kmb]?)/i);
+    if (labeled) {
+        var fromLabel = am4ParseQtyText(labeled[1]);
+        if (fromLabel != null) return { stock: fromLabel, how: 'label' };
+    }
+    // Never use #curCapacity / #remCapacity — free room, not stock.
+    var ids = ['tankAmount', 'inTank', 'currentAmount', 'tankNow', 'haveAmount'];
     var i;
     for (i = 0; i < ids.length; i++) {
         var el = root.querySelector('#' + ids[i]);
         if (!el) continue;
         var fromId = am4ParseQtyText(el.textContent);
-        if (fromId != null) return { stock: fromId, how: ids[i] };
+        if (fromId != null &&
+            !(isFinite(freeCapacity) && freeCapacity > 0 && Math.abs(fromId - freeCapacity) < 1)) {
+            return { stock: fromId, how: ids[i] };
+        }
     }
-    var labeled = text.match(/(?:currently\s+in\s+tank|in\s+your\s+tank|in\s+tank|your\s+tank)\s*[:\-]?\s*([\d][\d,]*(?:\.\d+)?\s*[kmb]?)/i);
-    if (labeled) {
-        var fromLabel = am4ParseQtyText(labeled[1]);
-        if (fromLabel != null) return { stock: fromLabel, how: 'label' };
+    // Capacity <free> / <max> → stock = max - free (matches Holding when present).
+    var capSlash = text.match(/\bcapacity\s*(-?[\d][\d,]*(?:\.\d+)?)\s*\/\s*([\d][\d,]*(?:\.\d+)?)/i);
+    if (capSlash) {
+        var freePart = am4ParseQtyText(capSlash[1]);
+        var maxPart = am4ParseQtyText(capSlash[2]);
+        if (freePart != null && maxPart != null && maxPart >= freePart) {
+            return { stock: maxPart - freePart, how: 'capacity-slash' };
+        }
     }
-    var slash = text.match(/([\d][\d,]*(?:\.\d+)?)\s*\/\s*([\d][\d,]*(?:\.\d+)?)/);
-    if (slash) {
-        var now = am4ParseQtyText(slash[1]);
-        var max = am4ParseQtyText(slash[2]);
-        if (now != null && max != null && max >= now) return { stock: now, how: 'ratio' };
+    if (isFinite(freeCapacity)) {
+        var capLabel = text.match(/(?:tank\s+capacity|total\s+capacity|maximum\s+capacity)\s*[:\-]?\s*([\d][\d,]*(?:\.\d+)?\s*[kmb]?)/i);
+        if (capLabel) {
+            var cap = am4ParseQtyText(capLabel[1]);
+            if (cap != null && cap >= freeCapacity) {
+                return { stock: cap - freeCapacity, how: 'capacity-minus-free' };
+            }
+        }
+        if (freeCapacity > 0 && capSlash == null) {
+            // Free room open but no Holding/max — buy room; do not trust navbar crumbs.
+            return { stock: null, how: 'unread-buy-room', snippet: text.slice(0, 220) };
+        }
     }
-    var capLabel = text.match(/(?:tank\s+capacity|total\s+capacity|maximum\s+capacity)\s*[:\-]?\s*([\d][\d,]*(?:\.\d+)?\s*[kmb]?)/i);
-    if (capLabel && isFinite(freeCapacity)) {
-        var cap = am4ParseQtyText(capLabel[1]);
-        if (cap != null && cap >= freeCapacity) return { stock: cap - freeCapacity, how: 'capacity-minus-free' };
+    var header = am4ReadHeaderTank(kind);
+    // Ignore tiny header crumbs (campaign type ids etc.) when free room says tank is open.
+    if (header != null && !(isFinite(freeCapacity) && freeCapacity > 1000 && header >= 0 && header < 100)) {
+        return { stock: header, how: 'header' };
     }
-    var header = am4ReadHeaderTank(spec.url.indexOf('co2') === 0 ? 'co2' : 'fuel');
-    if (header != null) return { stock: header, how: 'header' };
+    if (isFinite(freeCapacity) && freeCapacity > 0) {
+        return { stock: null, how: 'unread-buy-room', snippet: text.slice(0, 220) };
+    }
     return { stock: null, how: 'unread', snippet: text.slice(0, 220) };
 }
 
@@ -3345,14 +3385,19 @@ function am4FetchConsumablePanel(key, cb) {
     req.send();
 }
 
-// One low tank is filled to the top, ignoring the normal $/lb limit. A second
-// pass only happens when the first purchase actually reduced free capacity.
+// Fill a tank up to AM4_DEPART_LOW_STOCK (or full room), ignoring the normal $/lb
+// limit. Unreadable stock still buys free room (negative CO2 often fails older parsers).
+// Multiple passes cover deep negative debt where one remCapacity buy is not enough.
 function am4FillLowTank(key, runID, done) {
     var spec = AM4_CONSUMABLES[key];
     var pass = 0;
     var step = function () {
         if (runID !== am4DepartRunID) return;
-        if (++pass > 3) { done(); return; }
+        if (++pass > 12) {
+            console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ': stop after 12 fill passes.');
+            done();
+            return;
+        }
         am4FetchConsumablePanel(key, function (panel) {
             if (runID !== am4DepartRunID) return;
             if (!panel) {
@@ -3363,19 +3408,33 @@ function am4FillLowTank(key, runID, done) {
             var stockText = panel.stock == null ? 'unreadable' : panel.stock.toLocaleString();
             console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ': in tank ' + stockText +
                 ' | room ' + panel.capacity.toLocaleString() + ' | $' + panel.price +
+                (panel.stockHow ? (' via ' + panel.stockHow) : '') +
                 ' (price limit ignored when under 1,000,000).');
             if (panel.stock == null) {
                 if (panel.snippet) console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' page text: ' + panel.snippet);
+                if (panel.capacity <= 0) { done(); return; }
+                // Fall through and buy free room — unread is often a negative display.
+            } else if (panel.stock >= AM4_DEPART_LOW_STOCK) {
+                done();
+                return;
+            } else if (panel.capacity <= 0) {
+                console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' is ' + stockText +
+                    ' (under 1,000,000) but free room is 0 — cannot buy until the tank page shows room.');
                 done();
                 return;
             }
-            if (panel.stock >= AM4_DEPART_LOW_STOCK || panel.capacity <= 0) { done(); return; }
             if (!am4CanMutate()) {
                 console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' top-up skipped: another tab is the acting tab.');
                 done();
                 return;
             }
+            // Prefer enough to reach 1M when stock is known (incl. negative debt);
+            // never exceed the panel's free room or the game rejects the buy.
             var amount = panel.capacity;
+            if (panel.stock != null && isFinite(panel.stock)) {
+                var need = AM4_DEPART_LOW_STOCK - panel.stock;
+                if (need > 0 && need < amount) amount = need;
+            }
             var reserve = Number(AM4_CONFIG.cashReserve) || 0;
             var available = getBankBalance() - reserve;
             if (!(available > 0)) {
@@ -3393,8 +3452,9 @@ function am4FillLowTank(key, runID, done) {
                 return;
             }
             var beforeFree = panel.capacity;
+            var beforeStock = panel.stock;
             console.log('[AM4 Bot Log] Pre-depart filling ' + spec.label + ' — in tank ' +
-                panel.stock.toLocaleString() + ' is under 1,000,000. Buying ' + amount.toLocaleString() +
+                stockText + ' is under 1,000,000. Buying ' + amount.toLocaleString() +
                 ' at $' + panel.price + ' regardless of the price limit.');
             am4LogAction('buyer', (spec.label === 'Fuel' ? '⛽' : '🌱') + ' Pre-depart fill ' +
                 amount.toLocaleString() + ' ' + spec.label + ' (~$' + cost.toLocaleString() + ' @ $' + panel.price + ')');
@@ -3413,11 +3473,26 @@ function am4FillLowTank(key, runID, done) {
                 setTimeout(function () {
                     if (runID !== am4DepartRunID) return;
                     am4FetchConsumablePanel(key, function (again) {
-                        if (!again || again.stock == null) { done(); return; }
-                        if (again.stock >= AM4_DEPART_LOW_STOCK || again.capacity <= 0) { done(); return; }
+                        if (!again) { done(); return; }
+                        if (again.stock != null && again.stock >= AM4_DEPART_LOW_STOCK) { done(); return; }
+                        if (again.capacity <= 0) {
+                            console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' tank full at ' +
+                                (again.stock == null ? 'unreadable' : again.stock.toLocaleString()) +
+                                ' (still under 1,000,000 if debt remains — will recheck between batches).');
+                            done();
+                            return;
+                        }
+                        // Keep buying while room shrinks or stock climbs (negative → less negative).
                         if (again.capacity < beforeFree - 1000) { step(); return; }
+                        if (again.stock != null && beforeStock != null && again.stock > beforeStock + 1000) {
+                            step();
+                            return;
+                        }
+                        // Unreadable before, room still open — try another pass.
+                        if (again.stock == null && again.capacity > 0 && pass < 4) { step(); return; }
                         console.log('[AM4 Bot Log] Pre-depart ' + spec.label + ' is still ' +
-                            again.stock.toLocaleString() + ' after the purchase. Not buying the same tank again.');
+                            (again.stock == null ? 'unreadable' : again.stock.toLocaleString()) +
+                            ' after the purchase. Not buying the same tank again this pass.');
                         done();
                     });
                 }, 700);
@@ -3460,34 +3535,19 @@ function autoDepartRoutine() {
             console.log("[AM4 Bot Log] Initializing departure sequence...");
             am4DepartChainActive = true;
             var runID = ++am4DepartRunID;
+            // Tanks + RCI run inside executeDepartAllAction before EVERY batch.
             var startDepart = function () {
                 if (runID !== am4DepartRunID) return;
                 am4ShowLiveAction('🛫 Departing aircraft…','#38bdf8');
                 executeDepartAllAction(0, runID);
             };
-            var startAfterCi = function () {
-                if (runID !== am4DepartRunID) return;
-                // Correct under- and overpriced tickets on ALL landed aircraft BEFORE they leave.
-                if (AM4_CONFIG.priceAuditEnabled && typeof am4OpsPreDepartPriceAudit === 'function') {
-                    am4ShowLiveAction('💵 Price audit before depart…','#38bdf8');
-                    am4SetStatus('depart', { state: 'running', note: 'price audit before depart' });
-                    am4OpsPreDepartPriceAudit(startDepart);
-                } else {
-                    startDepart();
-                }
-            };
-            var startAfterTanks = function () {
-                if (runID !== am4DepartRunID) return;
-                // Set #costSlider on every landed plane (click, not Details) before they leave.
-                if (AM4_CONFIG.departSetCostIndex !== false) {
-                    am4ShowLiveAction('🎚 Setting cost index before depart…','#38bdf8');
-                    am4SetStatus('depart', { state: 'running', note: 'setting cost index on landed planes' });
-                    am4PreDepartSetCostIndex(startAfterCi);
-                } else {
-                    startAfterCi();
-                }
-            };
-            am4PreDepartFillTanks(runID, startAfterTanks);
+            if (AM4_CONFIG.priceAuditEnabled && typeof am4OpsPreDepartPriceAudit === 'function') {
+                am4ShowLiveAction('💵 Price audit before depart…','#38bdf8');
+                am4SetStatus('depart', { state: 'running', note: 'price audit before depart' });
+                am4OpsPreDepartPriceAudit(startDepart);
+            } else {
+                startDepart();
+            }
         }
     }
 
@@ -3616,8 +3676,9 @@ function am4DepartOneBatchViaButton(runID, onResult) {
 // Departs batch after batch until the server launches nothing more, the cap is hit,
 // or the toggle/funds/lease say stop. runID is the generation token - every hop
 // re-checks it, so flipping the toggle off aborts an in-flight chain immediately.
-function executeDepartAllAction(batchIndex, runID) {
+function executeDepartAllAction(batchIndex, runID, emptyRetryFlag) {
     var batch = batchIndex || 0;
+    var emptyRetry = !!emptyRetryFlag;
     var stop = function(msg) {
         if (msg) console.log("[AM4 Bot Log] " + msg);
         if (runID === am4DepartRunID) am4DepartChainActive = false;
@@ -3650,40 +3711,73 @@ function executeDepartAllAction(batchIndex, runID) {
         return;
     }
 
-    var viaButton = false; // button mode removed — game reports scripted Depart All clicks
-    (viaButton ? am4DepartOneBatchViaButton : am4DepartOneBatch)(runID, function(count, note, body) {
+    // Before EVERY Depart All click: top up fuel/CO2 under 1M, then set RCI on
+    // every currently landed plane (live slider — never skip from memory).
+    var fireDepartBatch = function () {
         if (runID !== am4DepartRunID) return;
-        if (count < 0) {
-            am4SetStatus('depart', { state: 'error', note: 'request failed: ' + note });
-            am4ShowLiveAction('🛫 Depart failed: ' + note,'#ef4444');
-            stop("Departure request failed (" + note +") - stopping this cycle, retrying next interval.");
-            return;
-        }
-        if (count === 0) {
-            if (note && batch === 0) {
-                am4SetStatus('depart', { state: 'waiting', note: note });
-                am4ShowLiveAction('🛫 ' + note,'#f59e0b');
-                stop('Departure (button mode): ' + note + '.');
+        var viaButton = false; // button mode removed — game reports scripted Depart All clicks
+        am4ShowLiveAction('🛫 Departing aircraft…', '#38bdf8');
+        (viaButton ? am4DepartOneBatchViaButton : am4DepartOneBatch)(runID, function(count, note, body) {
+            if (runID !== am4DepartRunID) return;
+            if (count < 0) {
+                am4SetStatus('depart', { state: 'error', note: 'request failed: ' + note });
+                am4ShowLiveAction('🛫 Depart failed: ' + note,'#ef4444');
+                stop("Departure request failed (" + note +") - stopping this cycle, retrying next interval.");
                 return;
             }
-            am4SetStatus('depart', { state: 'idle', note: batch === 0
-                ?'nothing ready to depart'
-                : 'all ready aircraft dispatched (' + batch + ' batch' + (batch === 1 ?'' : 'es') + ')'});
-            if (batch === 0) am4ShowLiveAction('🛫 Nothing ready to depart','#94a3b8');
-            else am4ShowLiveAction('🛫 All ready aircraft dispatched','#10b981');
-            stop(batch === 0
-                ? "Departure check: nothing ready to depart right now."
-                :"Departure queue empty after " + batch +" batch(es) - all ready aircraft dispatched.");
+            if (count === 0) {
+                if (note && batch === 0) {
+                    am4SetStatus('depart', { state: 'waiting', note: note });
+                    am4ShowLiveAction('🛫 ' + note,'#f59e0b');
+                    stop('Departure (button mode): ' + note + '.');
+                    return;
+                }
+                if (batch > 0 && !emptyRetry) {
+                    console.log('[AM4 Bot Log] Depart returned 0 after ' + batch +
+                        ' batch(es) — tanks+RCI prep once more in case planes remain.');
+                    am4ShowLiveAction('⛽ Retrying depart after tanks+RCI…', '#f59e0b');
+                    setTimeout(function () {
+                        executeDepartAllAction(batch, runID, true);
+                    }, am4Jitter(AM4_CONFIG.departBatchDelaySec * 1000));
+                    return;
+                }
+                am4SetStatus('depart', { state: 'idle', note: batch === 0
+                    ?'nothing ready to depart'
+                    : 'all ready aircraft dispatched (' + batch + ' batch' + (batch === 1 ?'' : 'es') + ')'});
+                if (batch === 0) am4ShowLiveAction('🛫 Nothing ready to depart','#94a3b8');
+                else am4ShowLiveAction('🛫 All ready aircraft dispatched','#10b981');
+                stop(batch === 0
+                    ? "Departure check: nothing ready to depart right now."
+                    :"Departure queue empty after " + batch +" batch(es) - all ready aircraft dispatched.");
+                return;
+            }
+            if (!viaButton) am4ApplyDepartClientVisual(body, count);
+            am4SetStatus('depart', { state: 'running', note: 'dispatched ' + count + ' (batch ' + (batch + 1) + '), checking for more'});
+            console.log("[AM4 Bot Log] Dispatched " + count +" aircraft (batch " + (batch + 1) +") - checking for more.");
+            am4LogAction('depart','🛫 Departed ' + count + ' aircraft' + (viaButton ? ' (Depart All button)' : ''));
+            setTimeout(function() {
+                if (runID !== am4DepartRunID) return;
+                executeDepartAllAction(batch + 1, runID);
+            }, am4Jitter(AM4_CONFIG.departBatchDelaySec * 1000));
+        });
+    };
+
+    var afterTanks = function () {
+        if (runID !== am4DepartRunID) return;
+        if (AM4_CONFIG.departSetCostIndex === false) {
+            fireDepartBatch();
             return;
         }
-        if (!viaButton) am4ApplyDepartClientVisual(body, count);
-        am4SetStatus('depart', { state: 'running', note: 'dispatched ' + count + ' (batch ' + (batch + 1) + '), checking for more'});
-        console.log("[AM4 Bot Log] Dispatched " + count +" aircraft (batch " + (batch + 1) +") - checking for more.");
-        am4LogAction('depart','🛫 Departed ' + count + ' aircraft' + (viaButton ? ' (Depart All button)' : ''));
-        setTimeout(function() {
-            executeDepartAllAction(batch + 1, runID);
-        }, am4Jitter(AM4_CONFIG.departBatchDelaySec * 1000));
-    });
+        am4ShowLiveAction('🎚 Setting cost index before depart…', '#38bdf8');
+        am4SetStatus('depart', { state: 'running', note: 'setting cost index on landed planes (batch ' + (batch + 1) + ')' });
+        am4PreDepartSetCostIndex(function () {
+            if (runID !== am4DepartRunID) return;
+            fireDepartBatch();
+        });
+    };
+
+    console.log('[AM4 Bot Log] Depart batch ' + (batch + 1) + ': checking fuel/CO2, then RCI on all landed, then Depart All.');
+    am4PreDepartFillTanks(runID, afterTanks);
 }
 
 // marketing_new.php?type=<category>&c=<strength 1-4>&mode=do&d=<duration 1-6>
