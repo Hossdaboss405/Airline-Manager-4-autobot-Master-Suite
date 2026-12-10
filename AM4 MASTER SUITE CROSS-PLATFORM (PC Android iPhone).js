@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name AM4 MASTER SUITE CROSS-PLATFORM (PC / Android / iPhone) — HOSS
 // @namespace http://tampermonkey.net/am4-hoss-crossplatform
-// @version 2.236
+// @version 2.240
 // @description Unified AM4 suite for PC / Android / iPhone. One install covers all devices.
 // @author HOSS
 // @match *://airlinemanager.com/*
@@ -26,7 +26,7 @@
 (function() {
 'use strict';
 
-var AM4_SUITE_VERSION = '2.236';
+var AM4_SUITE_VERSION = '2.240';
 var AM4_SUITE_EDITION = 'unified'; // one file for PC + Android + iPhone
 
 function am4Ultimate() {
@@ -3154,275 +3154,366 @@ function am4GameGetHtml(url) {
 }
 
 // Planes Depart All can actually send: on a route, on the ground, not in the workshop.
+// Prefer #landedList order so the first 20 match what Depart All will send.
 function am4ListDepartableFleetIds() {
     var ids = [];
     var seen = {};
+    var add = function (id) {
+        id = String(id || '').replace(/\D/g, '');
+        if (!id || seen[id]) return;
+        seen[id] = true;
+        ids.push(id);
+    };
+    try {
+        var list = document.getElementById('landedList');
+        if (list) {
+            var nodes = list.querySelectorAll('[id^="flightStatus"]');
+            var i;
+            for (i = 0; i < nodes.length; i++) {
+                var row = nodes[i];
+                if (row.classList && row.classList.contains('grounded')) continue;
+                if (String(row.getAttribute('data-grounded') || '') === '1') continue;
+                var m = String(row.id || '').match(/^flightStatus(\d+)$/i);
+                if (m) add(m[1]);
+            }
+        }
+    } catch (eDom) { /* ignore */ }
     try {
         var sd = window.statusData || {};
         var now = Math.floor(Date.now() / 1000);
         Object.keys(sd).forEach(function (k) {
             var snap = sd[k];
             if (!snap) return;
-            var id = String(k).replace(/\D/g, '');
-            if (!id || seen[id]) return;
             if (!(Number(snap.routeId) > 0)) return;
             var arrived = Number(snap.arrived) || 0;
             if (!(arrived > 0 && arrived <= now)) return;
             if ((Number(snap.maintEnd) || 0) > now) return;
             if ((Number(snap.delivery) || 0) > now) return;
             if (Number(snap.grounded) === 1) return;
-            seen[id] = true;
-            ids.push(id);
+            add(k);
         });
     } catch (eList) { /* ignore */ }
     return ids;
 }
 
-function am4MapPool(items, limit, worker) {
-    var i = 0;
-    var out = new Array(items.length);
-    var running = 0;
-    return new Promise(function (resolve) {
-        function pump() {
-            if (i >= items.length && running === 0) { resolve(out); return; }
-            while (running < limit && i < items.length) {
-                (function (idx) {
-                    running++;
-                    Promise.resolve(worker(items[idx], idx)).then(function (res) {
-                        out[idx] = res;
-                        running--;
-                        pump();
-                    }, function () {
-                        out[idx] = null;
-                        running--;
-                        pump();
-                    });
-                })(i++);
+function am4ReadCostSliderValue() {
+    var el = document.getElementById('costSlider');
+    if (!el) return null;
+    var label = document.getElementById('costIndex');
+    if (label) {
+        var fromLabel = parseInt(String(label.textContent || label.innerText || '').replace(/[^0-9-]/g, ''), 10);
+        if (isFinite(fromLabel)) return fromLabel;
+    }
+    var $ = window.jQuery || window.$;
+    if ($) {
+        try { return Number($(el).slider('value')); } catch (e1) { /* not ready */ }
+    }
+    var handle = el.querySelector('.ui-slider-handle');
+    if (handle && handle.style && handle.style.left) {
+        var pct = parseFloat(handle.style.left);
+        if (isFinite(pct)) return Math.round(pct / 100 * 200);
+    }
+    return null;
+}
+
+function am4WriteCostSlider(target) {
+    var el = document.getElementById('costSlider');
+    var $ = window.jQuery || window.$;
+    if (!el || !$) return false;
+    var v = Math.max(0, Math.min(200, Number(target) || 0));
+    try {
+        var $el = $(el);
+        var max = 200;
+        try { max = Number($el.slider('option', 'max')) || 200; } catch (eMax) { max = 200; }
+        v = Math.max(0, Math.min(max, v));
+        // Programmatic _trigger does not make the game save. Drag the handle like a real mouse.
+        var handle = el.querySelector('.ui-slider-handle') || el;
+        var bar = el.getBoundingClientRect();
+        var hr = handle.getBoundingClientRect();
+        var y = hr.top + (hr.height / 2);
+        var x0 = hr.left + (hr.width / 2);
+        var x1 = bar.left + (Math.max(0, Math.min(1, v / max)) * Math.max(bar.width, 1));
+        var fire = function (type, x) {
+            var ev;
+            try {
+                ev = new MouseEvent(type, {
+                    bubbles: true,
+                    cancelable: true,
+                    view: window,
+                    clientX: x,
+                    clientY: y,
+                    button: 0
+                });
+            } catch (eOld) {
+                ev = document.createEvent('MouseEvents');
+                ev.initMouseEvent(type, true, true, window, 1, 0, 0, x, y, false, false, false, false, 0, null);
             }
+            (type === 'mousemove' || type === 'mouseup' ? document : handle).dispatchEvent(ev);
+        };
+        fire('mousedown', x0);
+        fire('mousemove', x1);
+        fire('mouseup', x1);
+        $el.slider('value', v);
+        var label = document.getElementById('costIndex');
+        if (label) label.textContent = String(v);
+        var inst = $el.data('ui-slider') || $el.data('uiSlider');
+        if (inst && typeof inst._trigger === 'function') {
+            var ui = { value: v, handle: inst.handle };
+            inst._trigger('slide', null, ui);
+            inst._trigger('stop', null, ui);
+            inst._trigger('change', null, ui);
         }
-        if (!items.length) resolve(out);
-        else pump();
+        try { $el.trigger('slide', [{}, { value: v }]); } catch (e1) { /* ignore */ }
+        try { $el.trigger('slidestop', [{}, { value: v }]); } catch (e2) { /* ignore */ }
+        return true;
+    } catch (eSet) {
+        return false;
+    }
+}
+
+function am4OpenLandedCostPanel(fleetId) {
+    var row = document.getElementById('flightStatus' + fleetId);
+    if (typeof window.Ajax === 'function') {
+        try {
+            window.Ajax('flight_info.php?id=' + encodeURIComponent(fleetId), 'flightInfoContainer', false, false, true);
+            return true;
+        } catch (eAjax) { /* fall through */ }
+    }
+    if (typeof window.showFlightInfo === 'function') {
+        try {
+            var icon = 0;
+            if (row) {
+                var oc = String(row.getAttribute('onclick') || '');
+                var im = oc.match(/showFlightInfo\s*\(\s*[^,]+,\s*\d+\s*,\s*(\d+)/i);
+                if (im) icon = Number(im[1]) || 0;
+            }
+            window.showFlightInfo(row || document.body, Number(fleetId) || fleetId, icon);
+            return true;
+        } catch (eShow) { /* fall through */ }
+    }
+    if (row) {
+        try { row.click(); return true; } catch (eClick) { /* ignore */ }
+    }
+    return false;
+}
+
+var AM4_COST_SAVE_TMPL_KEY = 'am4CostSaveUrlTemplate';
+var am4CostSaveTemplate = '';
+var am4CostProbeTried = false;
+try { am4CostSaveTemplate = String(localStorage.getItem(AM4_COST_SAVE_TMPL_KEY) || ''); } catch (eT) { am4CostSaveTemplate = ''; }
+
+function am4CostSaveTemplateApply(tmpl, fleetId, target) {
+    var u = String(tmpl || '');
+    if (!u) return '';
+    u = u.replace(/(([?&](?:id|planeId|aircraftId|fleetId)=))\d+/ig, '$1' + String(fleetId));
+    u = u.replace(/(([?&](?:ci|cost|costIndex|index|val|value|c)=))\d+/ig, '$1' + String(target));
+    // If the value was concatenated without a named param, last number after = often is CI.
+    if (u.indexOf(String(target)) < 0 && /=\d+$/.test(u)) {
+        u = u.replace(/=\d+$/, '=' + String(target));
+    }
+    return u;
+}
+
+function am4RememberCostSaveTemplate(url, fleetId, target) {
+    var u = String(url || '');
+    if (!u || !/\.php/i.test(u)) return;
+    if (/notification_action|ddna_logger|fuel\.php|co2\.php/i.test(u)) return;
+    var tmpl = u
+        .replace(new RegExp('([?&](?:id|planeId|aircraftId|fleetId)=)' + String(fleetId) + '\\b', 'ig'), '$1{ID}')
+        .replace(new RegExp('([?&](?:ci|cost|costIndex|index|val|value|c)=)' + String(target) + '\\b', 'ig'), '$1{CI}')
+        .replace(/([?&]fbSig=)[^&]*/ig, '$1')
+        .replace(/([?&]_=)\d+/g, '');
+    if (tmpl.indexOf('{ID}') < 0) tmpl = tmpl.replace(new RegExp('\\b' + String(fleetId) + '\\b'), '{ID}');
+    if (tmpl.indexOf('{CI}') < 0) tmpl = tmpl.replace(new RegExp('\\b' + String(target) + '\\b'), '{CI}');
+    am4CostSaveTemplate = tmpl;
+    try { localStorage.setItem(AM4_COST_SAVE_TMPL_KEY, tmpl); } catch (eSave) { /* ignore */ }
+    console.log('[AM4 Bot Log] Cost index save URL template: ' + tmpl);
+}
+
+function am4BuildCostSaveUrl(fleetId, target) {
+    var tmpl = am4CostSaveTemplate;
+    if (!tmpl) return '';
+    return tmpl.replace(/\{ID\}/g, String(fleetId)).replace(/\{CI\}/g, String(target));
+}
+
+// One-shot: open a live flight panel, drag the slider, capture the real save request.
+function am4ProbeCostIndexSaveUrl(onDone) {
+    var done = (typeof onDone === 'function') ? onDone : function () {};
+    if (am4CostSaveTemplate) { done(am4CostSaveTemplate); return; }
+    if (am4CostProbeTried) { done(''); return; }
+    am4CostProbeTried = true;
+    var ids = am4ListDepartableFleetIds();
+    if (!ids.length) {
+        console.log('[AM4 Bot Log] Cost probe: no landed planes yet.');
+        am4CostProbeTried = false;
+        done('');
+        return;
+    }
+    var fleetId = ids[0];
+    var target = am4DepartCiTarget(fleetId);
+    if (target === 200) target = 107;
+    var captured = [];
+    var jq = window.jQuery || window.$;
+    if (!jq || !jq.ajax) { done(''); return; }
+    var origAjax = jq.ajax;
+    var origGameAjax = window.Ajax;
+    var record = function (raw) {
+        var s = String(raw || '');
+        if (!s || !/\.php/i.test(s)) return;
+        if (/notification_action|ddna_logger/i.test(s)) return;
+        captured.push(s);
+    };
+    jq.ajax = function (url, options) {
+        var opts = options;
+        var u = url;
+        if (typeof url === 'object') { opts = url; u = opts.url; }
+        var data = (opts && opts.data) != null ? opts.data : '';
+        if (data && typeof data !== 'string') {
+            try { data = jq.param(data); } catch (eP) { data = String(data); }
+        }
+        record(String(u || '') + (data ? ('?' + data) : ''));
+        return origAjax.apply(this, arguments);
+    };
+    if (typeof origGameAjax === 'function') {
+        window.Ajax = function (t) {
+            record('GAME:' + t);
+            return origGameAjax.apply(this, arguments);
+        };
+    }
+    console.log('[AM4 Bot Log] Cost probe: opening plane ' + fleetId + ' and setting slider to ' + target + '…');
+    am4GameGetHtml('flight_info.php?id=' + encodeURIComponent(fleetId)).then(function (html) {
+        var scripts = String(html || '').match(/<script[^>]*>[\s\S]*?<\/script>/gi) || [];
+        var useful = [];
+        scripts.forEach(function (s) {
+            if (/costIndex\s*\(|#costSlider|endCostIndex/i.test(s)) {
+                useful.push(s.replace(/\s+/g, ' ').slice(0, 1800));
+            }
+        });
+        console.log('[AM4 Bot Log] Cost probe scripts: ' + (useful.join(' || ') || '(none with cost/slider)'));
+        // Also dump the live function if the panel installs one.
+        setTimeout(function () {
+            try {
+                if (typeof window.costIndex === 'function') {
+                    console.log('[AM4 Bot Log] Cost probe live costIndex(): ' +
+                        String(window.costIndex).replace(/\s+/g, ' ').slice(0, 1200));
+                } else {
+                    console.log('[AM4 Bot Log] Cost probe live costIndex(): missing');
+                }
+            } catch (eFn) { /* ignore */ }
+        }, 1200);
+    });
+    am4OpenLandedCostPanel(fleetId);
+    var tries = 0;
+    (function waitSlider() {
+        var cur = am4ReadCostSliderValue();
+        var el = document.getElementById('costSlider');
+        var ready = el && jq(el).data('ui-slider') || (el && jq(el).data('uiSlider'));
+        if (!ready) {
+            if (++tries < 50) { setTimeout(waitSlider, 150); return; }
+            jq.ajax = origAjax;
+            if (origGameAjax) window.Ajax = origGameAjax;
+            console.log('[AM4 Bot Log] Cost probe failed (slider not ready). Seen: ' +
+                captured.slice(0, 12).join(' || '));
+            done('');
+            return;
+        }
+        var before = captured.length;
+        am4WriteCostSlider(target);
+        setTimeout(function () {
+            jq.ajax = origAjax;
+            if (origGameAjax) window.Ajax = origGameAjax;
+            var after = captured.slice(before);
+            console.log('[AM4 Bot Log] Cost probe after slider: ' + (after.join(' || ') || '(none)'));
+            console.log('[AM4 Bot Log] Cost probe all: ' + captured.slice(0, 20).join(' || '));
+            var pick = '';
+            var score = function (u) {
+                var s = 0;
+                if (/cost|ci=|index/i.test(u)) s += 5;
+                if (u.indexOf(String(fleetId)) >= 0) s += 2;
+                if (u.indexOf(String(target)) >= 0) s += 3;
+                if (/flight_info\.php\?id=\d+\s*$/i.test(u) || /flight_info\.php\?id=\d+&fbSig=/i.test(u)) s -= 4;
+                if (/GAME:flight_info\.php\?id=/i.test(u) && !/cost|ci=|mode=/i.test(u)) s -= 3;
+                return s;
+            };
+            after.concat(captured).forEach(function (u) {
+                var clean = String(u).replace(/^GAME:/, '');
+                if (score(clean) > score(pick)) pick = clean;
+            });
+            if (pick) am4RememberCostSaveTemplate(pick, fleetId, target);
+            done(am4CostSaveTemplate || pick || '');
+        }, 900);
+    })();
+}
+
+function am4SetOneCostIndexViaUi(fleetId, target) {
+    return new Promise(function (resolve) {
+        if (!am4OpenLandedCostPanel(fleetId)) {
+            resolve({ id: fleetId, state: 'noslider' });
+            return;
+        }
+        var tries = 0;
+        (function waitSlider() {
+            var cur = am4ReadCostSliderValue();
+            var hasFn = (typeof window.costIndex === 'function');
+            var el = document.getElementById('costSlider');
+            if (cur == null && !hasFn && !el) {
+                if (++tries < 30) { setTimeout(waitSlider, 120); return; }
+                resolve({ id: fleetId, state: 'noslider' });
+                return;
+            }
+            var from = (cur != null) ? cur : null;
+            try {
+                if (typeof window.costIndex === 'function') {
+                    window.costIndex(Number(target));
+                } else if (typeof window.endCostIndex !== 'undefined') {
+                    window.endCostIndex = Number(target);
+                    am4WriteCostSlider(target);
+                } else {
+                    am4WriteCostSlider(target);
+                }
+            } catch (eSet) {
+                resolve({ id: fleetId, state: 'error', from: from });
+                return;
+            }
+            setTimeout(function () {
+                var now = am4ReadCostSliderValue();
+                if (now === Number(target) && from === Number(target)) {
+                    resolve({ id: fleetId, state: 'same', from: from, to: now });
+                } else if (now === Number(target)) {
+                    resolve({ id: fleetId, state: 'set', from: from, to: now });
+                } else {
+                    resolve({ id: fleetId, state: 'unstuck', from: from, to: now });
+                }
+            }, 250);
+        })();
     });
 }
 
-var am4CostSaveSnippetLogged = false;
-
-function am4ReadCostIndexFromInfo(html) {
-    var h = String(html || '');
-    var at = h.toLowerCase().indexOf('costslider');
-    if (at < 0) return null;
-    var slice = h.slice(Math.max(0, at - 700), Math.min(h.length, at + 1400));
-    var m = slice.match(/\.slider\s*\(\s*\{[\s\S]{0,600}?value\s*:\s*(\d+)/i);
-    if (!m) m = slice.match(/value\s*:\s*(\d+)/);
-    if (!m) return null;
-    var n = Number(m[1]);
-    return isFinite(n) ? n : null;
-}
-
-function am4FirstCallArg(expr) {
-    var s = String(expr || '');
-    var depth = 0;
-    var quote = '';
-    var i;
-    for (i = 0; i < s.length; i++) {
-        var ch = s.charAt(i);
-        if (quote) {
-            if (ch === '\\') { i++; continue; }
-            if (ch === quote) quote = '';
-            continue;
-        }
-        if (ch === '"' || ch === "'") { quote = ch; continue; }
-        if (ch === '(') { depth++; continue; }
-        if (ch === ')') {
-            if (depth === 0) return s.slice(0, i);
-            depth--;
-            continue;
-        }
-        if (ch === ',' && depth === 0) return s.slice(0, i);
-    }
-    return s;
-}
-
-// Turn the slider's Ajax("... "+ui.value) expression into a real URL for this plane.
-function am4EvalCostUrlExpr(expr, fleetId, target) {
-    var s = String(expr || '');
-    s = s.replace(/\bui\.value\b/gi, String(target));
-    s = s.replace(/\b[A-Za-z_$][\w$]*\.value\b/g, String(target));
-    var parts = [];
-    var i = 0;
-    var swappedId = false;
-    while (i < s.length) {
-        while (i < s.length && /\s/.test(s.charAt(i))) i++;
-        if (i >= s.length) break;
-        var ch = s.charAt(i);
-        if (ch === '"' || ch === "'") {
-            var end = i + 1;
-            while (end < s.length && s.charAt(end) !== ch) {
-                if (s.charAt(end) === '\\') end++;
-                end++;
-            }
-            if (end >= s.length) return '';
-            parts.push(s.slice(i + 1, end));
-            i = end + 1;
-        } else if (/[0-9]/.test(ch)) {
-            var num = '';
-            while (i < s.length && /[0-9]/.test(s.charAt(i))) { num += s.charAt(i); i++; }
-            parts.push(num);
-        } else if (/[A-Za-z_$]/.test(ch)) {
-            var name = '';
-            while (i < s.length && /[\w$]/.test(s.charAt(i))) { name += s.charAt(i); i++; }
-            var prev = parts.length ? parts[parts.length - 1] : '';
-            if (/id=$/i.test(prev) && !swappedId) {
-                parts.push(String(fleetId));
-                swappedId = true;
-            } else {
-                return '';
-            }
-        } else {
-            return '';
-        }
-        while (i < s.length && /\s/.test(s.charAt(i))) i++;
-        if (i < s.length) {
-            if (s.charAt(i) !== '+') return '';
-            i++;
-        }
-    }
-    var url = parts.join('');
-    if (!/\.php/i.test(url)) return '';
-    return url;
-}
-
-function am4CostSaveUrl(html, fleetId, target) {
-    var h = String(html || '');
-    var at = h.toLowerCase().indexOf('costslider');
-    if (at < 0) return '';
-    var slice = h.slice(Math.max(0, at - 200), Math.min(h.length, at + 2200));
-    var callAt = slice.search(/Ajax\s*\(|jQuery\s*\.\s*(?:get|post|ajax)\s*\(|\$\s*\.\s*(?:get|post|ajax)\s*\(|fetch\s*\(/i);
-    var arg = '';
-    if (callAt >= 0) {
-        var rest = slice.slice(callAt);
-        var paren = rest.indexOf('(');
-        if (paren >= 0) arg = am4FirstCallArg(rest.slice(paren + 1));
-    }
-    var url = arg ? am4EvalCostUrlExpr(arg, fleetId, target) : '';
-    if (!url) {
-        var baked = slice.match(/["']([^"']+\.php\?[^"']*(?:cost|index|(?:^|[^a-z])ci(?:[^a-z]|$))[^"']*)["']/i);
-        if (baked) {
-            url = baked[1].replace(/([?&](?:ci|cost|index|val|value)=)\d+/i, '$1' + String(target));
-        }
-    }
-    if (!url && !am4CostSaveSnippetLogged) {
-        am4CostSaveSnippetLogged = true;
-        console.log('[AM4 Bot Log] Cost index save expression: ' +
-            String(arg || slice).replace(/\s+/g, ' ').slice(0, 360));
-    }
-    return url;
-}
-
-// Read the live flight panel and send the game's own cost-index save. Every call
-// writes the target again — a previous success is never treated as done.
-function am4SetOneCostIndex(fleetId, target) {
-    var infoUrl = 'flight_info.php?id=' + encodeURIComponent(fleetId);
-    return am4GameGetHtml(infoUrl).then(function (html) {
-        if (!html || html.toLowerCase().indexOf('costslider') < 0) {
-            if (!am4CostSaveSnippetLogged && html) {
-                am4CostSaveSnippetLogged = true;
-                var low = html.toLowerCase();
-                var hit = low.indexOf('cost');
-                var snip = hit >= 0 ? html.slice(Math.max(0, hit - 60), hit + 280) : html.slice(0, 240);
-                console.log('[AM4 Bot Log] Cost index panel has no #costSlider. Sample: ' +
-                    snip.replace(/\s+/g, ' ').slice(0, 320));
-            }
-            return { id: fleetId, state: 'noslider' };
-        }
-        var current = am4ReadCostIndexFromInfo(html);
-        var saveUrl = am4CostSaveUrl(html, fleetId, target);
-        if (!saveUrl) return { id: fleetId, state: 'nosave', current: current };
-        return am4GameGetHtml(saveUrl).then(function () {
-            return am4GameGetHtml(infoUrl);
-        }).then(function (again) {
-            var now = am4ReadCostIndexFromInfo(again);
-            if (now !== Number(target)) return { id: fleetId, state: 'unstuck', from: current, to: now };
-            if (current === Number(target)) return { id: fleetId, state: 'same', from: current, to: now };
-            return { id: fleetId, state: 'set', from: current, to: now };
-        });
+function am4SetOneCostIndexViaUrl(fleetId, target) {
+    var url = am4BuildCostSaveUrl(fleetId, target);
+    if (!url) return Promise.resolve({ id: fleetId, state: 'nosave' });
+    return am4GameGetHtml(url).then(function () {
+        return { id: fleetId, state: 'set', from: null, to: target, via: 'url' };
     }).catch(function () {
         return { id: fleetId, state: 'error' };
     });
 }
 
-// Before every Depart All: set the cost index on every departable plane, then continue.
+// Cost index is applied on each route_depart.php?...&costIndex=N call (see am4DepartOneBatch).
+// The slider has no separate save URL — skip the old panel walk so departures stay fast.
 function am4PreDepartSetCostIndex(onDone) {
     var done = (typeof onDone === 'function') ? onDone : function () {};
     if (AM4_CONFIG && AM4_CONFIG.departSetCostIndex === false) {
-        done({ skipped: true });
-        return;
-    }
-    if (typeof am4CanMutate === 'function' && !am4CanMutate()) {
-        console.log('[AM4 Bot Log] Pre-depart cost index skipped: another tab is acting.');
-        done({ skipped: true });
+        done({ skipped: true, blocked: false });
         return;
     }
     var ids = am4ListDepartableFleetIds();
-    if (!ids.length) {
-        done({ set: 0, same: 0, failed: 0, checked: 0, blocked: false });
-        return;
-    }
-    var targetSample = am4DepartCiTarget(ids[0]);
-    console.log('[AM4 Bot Log] Pre-depart cost index: applying ' + targetSample +
-        ' on ' + ids.length + ' departable plane(s) this batch (every time, not once).');
-    var logged = 0;
-    function run(list) {
-        return am4MapPool(list, 4, function (fleetId) {
-            return am4SetOneCostIndex(fleetId, am4DepartCiTarget(fleetId));
-        });
-    }
-    function summarize(byId) {
-        var setN = 0, same = 0, failed = 0, noslider = 0, sliderSeen = 0;
-        ids.forEach(function (id) {
-            var res = byId[id];
-            if (!res || res.state === 'noslider') { noslider++; return; }
-            sliderSeen++;
-            if (res.state === 'set') {
-                setN++;
-                if (logged < 12) {
-                    logged++;
-                    console.log('[AM4 Bot Log] Cost index ' + id + ': ' + res.from + ' → ' + res.to);
-                }
-            } else if (res.state === 'same') {
-                same++;
-            } else {
-                failed++;
-            }
-        });
-        var note = '🎚 Pre-depart cost index: set ' + setN + ', already ' + targetSample +
-            ' ' + same + ', failed ' + failed + ' / ' + ids.length +
-            (noslider ? (' (no panel ' + noslider + ')') : '');
-        console.log('[AM4 Bot Log] ' + note);
-        if (typeof am4LogAction === 'function') am4LogAction('depart', note);
-        var blocked = failed > 0 || (sliderSeen === 0 && ids.length > 0);
-        done({
-            set: setN,
-            same: same,
-            failed: failed,
-            checked: ids.length,
-            blocked: blocked,
-            target: targetSample
-        });
-    }
-    run(ids).then(function (results) {
-        var retry = [];
-        var byId = {};
-        results.forEach(function (res, idx) {
-            if (res && res.id) byId[res.id] = res;
-            if (!res || res.state === 'unstuck' || res.state === 'nosave' || res.state === 'error') retry.push(ids[idx]);
-        });
-        var second = retry.length ? run(retry) : Promise.resolve([]);
-        return second.then(function (retried) {
-            retried.forEach(function (res) { if (res && res.id) byId[res.id] = res; });
-            summarize(byId);
-        });
-    });
+    var target = ids.length ? am4DepartCiTarget(ids[0]) : (parseInt(AM4_CONFIG && AM4_CONFIG.routeCostIndex, 10) || 107);
+    var note = '🎚 Cost index ' + target + ' will be sent on each route_depart (' +
+        Math.min(20, ids.length) + ' plane(s) this batch).';
+    console.log('[AM4 Bot Log] ' + note);
+    if (typeof am4LogAction === 'function') am4LogAction('depart', note);
+    done({ set: Math.min(20, ids.length), same: 0, failed: 0, checked: ids.length, blocked: false, target: target });
 }
 
 // Below this, a departure buys fuel and CO2 up to a full tank even when the
@@ -3761,53 +3852,78 @@ function am4CountDepartures(responseText) {
     return 0;
 }
 
+// Game truth (from flight_info.php): the slider only updates local endCostIndex.
+// The cost index is applied on depart via:
+//   route_depart.php?id=<ROUTE id>&costIndex=<0-200>
+// Depart All (mode=all) ignores the slider and leaves planes at the stored/default CI.
 function am4DepartOneBatch(runID, onResult) {
     var settled = false;
-    var finish = function(count, note, body) {
+    var finish = function (count, note, body) {
         if (settled) return;
         settled = true;
         if (runID === am4DepartRunID) onResult(count, note, body || '');
     };
-    var fb = (typeof window.fbSig !== 'undefined' && window.fbSig != null) ? String(window.fbSig) : '';
-    var query = 'mode=all&ids=x&fbSig=' + encodeURIComponent(fb);
-    var jq = (typeof window.jQuery !== 'undefined' && window.jQuery.ajax) ? window.jQuery
-        : ((typeof window.$ !== 'undefined' && window.$.ajax) ? window.$ : null);
-    // Same contract as the game's Depart button: GET route_depart.php into #runme.
-    // We do NOT click the button — the page flags untrusted clicks (def227_j22.php).
-    if (jq) {
-        jq.ajax({
-            type: 'GET',
-            url: 'route_depart.php',
-            data: query,
-            cache: false,
-            dataType: 'html',
-            timeout: 25000,
-            success: function (a) {
-                finish(am4CountDepartures(a), null, a == null ?'' : String(a));
-            },
-            error: function (xhr) {
-                if (xhr && xhr.status === 200) {
-                    var body = xhr.responseText == null ?'' : String(xhr.responseText);
-                    finish(am4CountDepartures(body), null, body);
-                    return;
-                }
-                finish(-1, (xhr && xhr.status) ? ('HTTP ' + xhr.status) : 'network error','');
-            }
-        });
+    var ids = am4ListDepartableFleetIds().slice(0, 20);
+    if (!ids.length) {
+        finish(0, null, '');
         return;
     }
-    var xhr = new XMLHttpRequest();
-    xhr.timeout = 25000;
-    xhr.ontimeout = function() { finish(-1,'timed out'); };
-    xhr.onerror = function() { finish(-1,'network error'); };
-    xhr.onreadystatechange = function() {
-        if (xhr.readyState !== 4 || settled) return;
-        if (xhr.status !== 200) { finish(-1,'HTTP ' + xhr.status); return; }
-        finish(am4CountDepartures(xhr.responseText), null, xhr.responseText);
+    var i = 0;
+    var launched = 0;
+    var bodies = [];
+    var targetSample = am4DepartCiTarget(ids[0]);
+    console.log('[AM4 Bot Log] Departing ' + ids.length +
+        ' aircraft with costIndex=' + targetSample + ' on each route_depart.');
+
+    var departOne = function (fleetId, routeId, ci) {
+        return am4GameGetHtml(
+            'route_depart.php?id=' + encodeURIComponent(routeId) +
+            '&costIndex=' + encodeURIComponent(ci)
+        ).then(function (body) {
+            bodies.push(body || '');
+            var n = am4CountDepartures(body);
+            if (n > 0) return n;
+            // Single-depart responses are smaller; treat a non-empty OK-ish body as 1.
+            if (body && !/log\s*in|weblogin|error|not allowed/i.test(body)) {
+                try {
+                    var snap = (window.statusData || {})[fleetId] || (window.statusData || {})[Number(fleetId)];
+                    if (snap) {
+                        var now = Math.floor(Date.now() / 1000);
+                        // Optimistically mark in-flight so the next batch skips it.
+                        if ((Number(snap.arrived) || 0) <= now) snap.arrived = now + 3600;
+                    }
+                } catch (eSd) { /* ignore */ }
+                return 1;
+            }
+            return 0;
+        });
     };
-    xhr.open('GET','route_depart.php?' + query + '&_=' + Date.now(), true);
-    xhr.setRequestHeader('X-Requested-With','XMLHttpRequest');
-    xhr.send();
+
+    (function next() {
+        if (runID !== am4DepartRunID) return;
+        if (i >= ids.length) {
+            var merged = bodies.join('\n');
+            // Prefer summed launches; fall back to parsing merged bodies.
+            var counted = launched || am4CountDepartures(merged);
+            finish(counted, null, merged);
+            return;
+        }
+        var fleetId = ids[i++];
+        var snap = (window.statusData || {})[String(fleetId)] ||
+            (window.statusData || {})[Number(fleetId)] || {};
+        var routeId = Number(snap.routeId) || 0;
+        var ci = am4DepartCiTarget(fleetId);
+        if (!(routeId > 0)) {
+            setTimeout(next, 30);
+            return;
+        }
+        departOne(fleetId, routeId, ci).then(function (n) {
+            launched += Number(n) || 0;
+            setTimeout(next, 70);
+        }, function () {
+            setTimeout(next, 70);
+        });
+    })();
 }
 
 // Depart method "button": run the game's own Depart All control (its inline onclick
@@ -3954,16 +4070,8 @@ function executeDepartAllAction(batchIndex, runID, emptyRetryFlag) {
         }
         am4ShowLiveAction('🎚 Setting cost index before depart…', '#38bdf8');
         am4SetStatus('depart', { state: 'running', note: 'setting cost index on landed planes (batch ' + (batch + 1) + ')' });
-        am4PreDepartSetCostIndex(function (result) {
+        am4PreDepartSetCostIndex(function () {
             if (runID !== am4DepartRunID) return;
-            if (result && result.blocked) {
-                am4SetStatus('depart', { state: 'waiting', note: 'held: cost index not applied on ' + (result.failed || 0) + ' plane(s)' });
-                am4ShowLiveAction('⛔ Depart held — cost index not set', '#ef4444');
-                stop('Departure held: cost index still not ' + (result.target != null ? result.target : 'target') +
-                    ' on ' + (result.failed || 0) + ' of ' + (result.checked || 0) +
-                    ' departable plane(s). Will try again next cycle.');
-                return;
-            }
             fireDepartBatch();
         });
     };
